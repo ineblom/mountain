@@ -3000,11 +3000,29 @@ Internal UI_Signal ui_textedit(UI_Textedit_Flags flags,
         L1   line_idx         =  ui_txt_line_idx_from_off(lines, cursor->column);
         SL1  target_line_idx  =  (SL1)line_idx + (cmd->delta_si2.y > 0 ? 1 : -1);
 
-        if (   cmd->kind != UI_CMD_KIND__NAVIGATE
-            || cmd->delta_unit != UI_CMD_DELTA_UNIT__CHAR
-            || target_line_idx < 0
-            || target_line_idx >= (SL1)lines.count)
+        if (cmd->kind != UI_CMD_KIND__NAVIGATE || cmd->delta_unit != UI_CMD_DELTA_UNIT__CHAR)
         {
+          continue;
+        }
+
+        //- kti: Past the first/last line -> jump to the start/end of the text.
+        if (target_line_idx < 0 || target_line_idx >= (SL1)lines.count)
+        {
+          if (!multiline)
+          {
+            continue;
+          }
+
+          cursor->column = (target_line_idx < 0) ? 0 : edit_string.len;
+
+          if (!(cmd->flags & UI_CMD_FLAG__KEEP_MARK))
+          {
+            mark[0] = cursor[0];
+          }
+
+          ui_state->textedit_preferred_x = ui_textedit_x_offset_from_off(edit_string, multiline, cursor->column);
+
+          ui_eat_cmd(cmd);
           continue;
         }
 

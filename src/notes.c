@@ -1,12 +1,34 @@
-typedef struct N_Block N_Block;
-struct N_Block
+typedef struct N_Note N_Note;
+struct N_Note
 {
-  N_Block *next;
-  N_Block *prev;
+  //- kti: Free list link.
+  N_Note *next;
 
   B1 *buffer;
   L1  length;
   L1  capacity;
+};
+
+typedef struct N_Note_Node N_Note_Node;
+struct N_Note_Node
+{
+  N_Note_Node *parent;
+  N_Note_Node *next;
+  N_Note_Node *prev;
+  N_Note_Node *first_child;
+  N_Note_Node *last_child;
+
+  L1 id;
+
+  N_Note *note;
+};
+
+typedef struct N_Note_Node_Rec N_Note_Node_Rec;
+struct N_Note_Node_Rec
+{
+  N_Note_Node *next;
+  SL1          push_count;
+  SL1          pop_count;
 };
 
 typedef struct N_State N_State;
@@ -14,104 +36,150 @@ struct N_State
 {
   Arena *arena;
 
-  N_Block *first_block;
-  N_Block *last_block;
-  N_Block *free_block;
+  N_Note *first_free_note;
+
+  //- kti: View.
+  N_Note_Node *root;
+  N_Note_Node *first_free_node;
+  L1           next_node_id;
 
   Txt_Pt cursor;
   Txt_Pt mark;
 };
 
-//- kti: Block ops
-typedef I1 N_Op_Kind;
-enum
-{
-  N_OP_KIND__NONE,
-  N_OP_KIND__SPLIT,
-  N_OP_KIND__MERGE_PREV,
-  N_OP_KIND__MERGE_NEXT,
-  N_OP_KIND__MOVE_PREV,
-  N_OP_KIND__MOVE_NEXT,
-};
-
-typedef struct N_Op N_Op;
-struct N_Op
-{
-  N_Op_Kind kind;
-  N_Block  *block;
-
-  I1 is_vertical;
-};
-
 ////////////////////////////////
-//~ kti: Blocks
+//~ kti: Note
 
-Internal N_Block *n_block_alloc(N_State *state)
+Internal N_Note *n_note_alloc(N_State *state)
 {
-  N_Block *block = state->free_block;
+  N_Note *note = state->first_free_note;
 
-  if (block != 0)
+  if (note != 0)
   {
-    state->free_block = block->next;
+    SLLStackPop(state->first_free_note);
+
+    note->next    =  0;
+    note->length  =  0;
   }
   else
   {
-    block            =  push_array(state->arena, N_Block, 1);
-    block->capacity  =  KiB(4);
-    block->buffer    =  push_array(state->arena, B1, block->capacity);
+    note = push_array(state->arena, N_Note, 1);
   }
 
-  block->next    =  0;
-  block->prev    =  0;
-  block->length  =  0;
-
-  return block;
+  return note;
 }
 
-Internal void n_block_release(N_State *state, N_Block *block)
+Internal void n_note_release(N_State *state, N_Note *note)
 {
-  DLLRemove(state->first_block, state->last_block, block);
-
-  block->prev        =  0;
-  block->next        =  state->free_block;
-  state->free_block  =  block;
+  if (note)
+  {
+    SLLStackPush(state->first_free_note, note);
+  }
 }
 
-Internal N_Block *n_block_split(N_State *state, N_Block *block, L1 min, L1 max)
+Internal void n_note_reserve(N_State *state, N_Note *note, L1 size)
 {
-  max  =  Min(max, block->length);
-  min  =  Min(min, max);
+  if (size > note->capacity)
+  {
+    L1 new_capacity = Max(note->capacity, KiB(1));
 
-  N_Block *new_block = n_block_alloc(state);
+    while (new_capacity < size)
+    {
+      new_capacity *= 2;
+    }
 
-  new_block->length = Min(block->length - max, new_block->capacity);
+    B1 *new_buffer = push_array_no_zero(state->arena, B1, new_capacity);
 
-  memmove(new_block->buffer, block->buffer + max, new_block->length);
+    memmove(new_buffer, note->buffer, note->length);
 
-  block->length = min;
-
-  DLLInsert(state->first_block, state->last_block, block, new_block);
-
-  return new_block;
+    note->buffer   = new_buffer;
+    note->capacity = new_capacity;
+  }
 }
 
-Internal L1 n_block_merge(N_State *state, N_Block *dst, N_Block *src)
+////////////////////////////////
+//~ kti: Note nodes
+
+Internal N_Note_Node *n_note_node_alloc(N_State *state, N_Note *note)
 {
-  L1 at       = dst->length;
-  L1 copy_len = Min(src->length, dst->capacity - dst->length);
+  N_Note_Node *node = state->first_free_node;
 
-  memmove(dst->buffer + dst->length, src->buffer, copy_len);
+  if (node != 0)
+  {
+    SLLStackPop(state->first_free_node);
+    MemoryZeroStruct(node);
+  }
+  else
+  {
+    node = push_array(state->arena, N_Note_Node, 1);
+  }
 
-  dst->length += copy_len;
+  node->note = note;
+  node->id   = state->next_node_id;
 
-  n_block_release(state, src);
+  state->next_node_id += 1;
 
-  return at;
+  return node;
 }
 
-Internal String8 n_key_string_from_block(Arena *arena, N_Block *block)
+Internal void n_note_node_insert(N_Note_Node *parent, N_Note_Node *prev, N_Note_Node *node)
 {
-  return str8f(arena, "##block%p", block);
+  DLLInsert(parent->first_child, parent->last_child, prev, node);
+
+  node->parent = parent;
+}
+
+Internal void n_note_node_remove(N_State *state, N_Note_Node *node)
+{
+  N_Note_Node *parent = node->parent;
+  N_Note_Node *prev   = node;
+
+  //- kti: Move children up
+  for (N_Note_Node *child = node->first_child, *next = 0; child != 0; child = next)
+  {
+    next = child->next;
+
+    n_note_node_insert(parent, prev, child);
+
+    prev = child;
+  }
+
+  //- kti: Remove node.
+  DLLRemove(parent->first_child, parent->last_child, node);
+
+  //- kti: Release note.
+  n_note_release(state, node->note);
+
+  //- kti: Add to free list.
+  SLLStackPush(state->first_free_node, node);
+}
+
+Internal N_Note_Node_Rec n_note_node_rec_depth_first(N_Note_Node *node, N_Note_Node *root)
+{
+  N_Note_Node_Rec rec = {0};
+
+  if (node->first_child != 0)
+  {
+    rec.next        =  node->first_child;
+    rec.push_count  =  1;
+  }
+  else for (N_Note_Node *p = node; p != 0 && p != root; p = p->parent)
+  {
+    if (p->next != 0)
+    {
+      rec.next = p->next;
+      break;
+    }
+
+    rec.pop_count += 1;
+  }
+
+  return rec;
+}
+
+Internal String8 n_key_string_from_note_node(Arena *arena, N_Note_Node *node)
+{
+  return str8f(arena, "##node_%llu", node->id);
 }
 
 void notes_main(void *)
@@ -155,14 +223,16 @@ void notes_main(void *)
   
   N_State state = {.arena = arena};
 
-  //- kti: First block.
-  {
-    N_Block *block = n_block_alloc(&state);
+  //- kti: Root view with one empty note.
+  state.root = n_note_node_alloc(&state, 0);
 
-    DLLPushBack(state.first_block, state.last_block, block);
+  {
+    N_Note_Node *node = n_note_node_alloc(&state, n_note_alloc(&state));
+
+    n_note_node_insert(state.root, state.root->last_child, node);
   }
 
-  N_Block *focus_block = state.first_block;
+  N_Note_Node *focus_node = state.root->first_child;
 
   L1 running = 1;
 
@@ -172,9 +242,8 @@ void notes_main(void *)
 
     Temp_Arena scratch = scratch_begin(0, 0);
 
-    UI_Cmd_List ui_cmds = {0};
-
-    OS_Event_List events = os_poll_events(scratch.arena, frames_requested == 0 ? -1 : 0);
+    UI_Cmd_List   ui_cmds = {0};
+    OS_Event_List events  = os_poll_events(scratch.arena, frames_requested == 0 ? -1 : 0);
 
     for (OS_Event *e = events.first; e != 0; e = e->next)
     {
@@ -330,10 +399,9 @@ void notes_main(void *)
 
     UI_Box *main_box = 0;
 
-    N_Op    op              =  {0};
-    FC_Tag  text_font       =  {0};
-    F1      text_font_size  =  0;
-    F1      text_tab_size   =  0;
+    N_Note_Node *committed_node = 0;
+    N_Note_Node *removed_node   = 0;
+    SL1             removed_dir    = 0;
 
     UI_Focus(UI_FOCUS_KIND__ON)
     {
@@ -354,110 +422,86 @@ void notes_main(void *)
 
       ui_spacer(ui_px(25.0f, 1.0f));
 
-      text_font       =  ui_top_font();
-      text_font_size  =  ui_top_font_size();
-      text_tab_size   =  ui_top_tab_size();
+      //- kti: Incoming text this frame, so the focused note can grow before editing.
+      L1 incoming_text_len = 0;
 
-      for (N_Block *block = state.first_block; block != 0; block = block->next)
+      for (UI_Cmd *cmd = ui_state->cmds.first; cmd != 0; cmd = cmd->next)
       {
-        String8  key_string  =  n_key_string_from_block(scratch.arena, block);
-        UI_Key   key         =  ui_key_from_string(ui_active_seed_key(), key_string);
-        I1       is_focused  =  ui_is_key_auto_focus_active(key);
+        incoming_text_len += cmd->string.len;
+      }
 
-        //- kti: Edits & moves leaving the block.
-        if (is_focused && op.kind == N_OP_KIND__NONE)
+      //- kti: Walk the view depth first. Every note node is its own textarea.
+      SL1 depth = 0;
+
+      for (N_Note_Node *node = state.root; node != 0;)
+      {
+        N_Note *note = node->note;
+
+        if (note != 0)
         {
-          UI_Cmd *cmd = ui_state->cmds.first;
+          String8  key_string  =  n_key_string_from_note_node(scratch.arena, node);
+          UI_Key   key         =  ui_key_from_string(ui_active_seed_key(), key_string);
+          I1       is_focused  =  ui_is_key_auto_focus_active(key);
 
-          for (; cmd != 0; cmd = cmd->next)
+          if (is_focused)
           {
-            if (cmd->kind == UI_CMD_KIND__EDIT || cmd->kind == UI_CMD_KIND__NAVIGATE || cmd->kind == UI_CMD_KIND__TEXT)
+            n_note_reserve(&state, note, note->length + incoming_text_len + 1);
+          }
+
+          //- kti: Deleting in an empty note -> remove it. Only if nothing gets typed before the delete.
+          if (is_focused && note->length == 0)
+          {
+            for (UI_Cmd *cmd = ui_state->cmds.first; cmd != 0; cmd = cmd->next)
             {
+              if (cmd->kind != UI_CMD_KIND__EDIT && cmd->kind != UI_CMD_KIND__TEXT)
+              {
+                continue;
+              }
+
+              if (cmd->kind == UI_CMD_KIND__EDIT && cmd->flags & UI_CMD_FLAG__DELETE)
+              {
+                removed_node  =  node;
+                removed_dir   =  cmd->delta_si2.x;
+                ui_eat_cmd(cmd);
+              }
+
               break;
             }
           }
 
-          if (cmd != 0 && cmd->delta_si2.y == 0 && txt_pt_match(state.cursor, state.mark))
+          UI_Signal signal = {0};
+
+          ui_set_next_pref_height(ui_children_sum(1.0f));
+
+          UI_Row()
+          UI_Pref_Height(ui_em(1.8f, 1.0f))
           {
-            I1  at_start   =  (state.cursor.column == 0);
-            I1  at_end     =  (state.cursor.column >= block->length);
-            I1  is_delete  =  (cmd->kind == UI_CMD_KIND__EDIT && cmd->flags & UI_CMD_FLAG__DELETE);
-            I1  is_move    =  (cmd->kind == UI_CMD_KIND__NAVIGATE
-                               && !(cmd->flags & UI_CMD_FLAG__KEEP_MARK)
-                               && (cmd->delta_unit == UI_CMD_DELTA_UNIT__CHAR || cmd->delta_unit == UI_CMD_DELTA_UNIT__WORD));
+            ui_spacer(ui_em(1.5f * (F1)Max(0, depth - 1), 1.0f));
 
-            if (cmd->delta_si2.x < 0 && at_start && block->prev != 0)
+            UI_Pref_Width(ui_pct(1.0f, 0.0f))
+            UI_Text_Padding(6.0f)
             {
-              if (is_delete) { op = (N_Op){N_OP_KIND__MERGE_PREV, block}; }
-              if (is_move)   { op = (N_Op){N_OP_KIND__MOVE_PREV, block}; }
+              signal = ui_textedit(UI_TEXTEDIT_FLAG__FOCUS_ON_PRESS | UI_TEXTEDIT_FLAG__KEEP_FOCUS_ON_COMMIT |
+                                   UI_TEXTEDIT_FLAG__MULTILINE | UI_TEXTEDIT_FLAG__CURSOR_AT_MOUSE,
+                                   &state.cursor, &state.mark,
+                                   note->buffer, note->capacity,
+                                   &note->length,
+                                   (String8){note->buffer, note->length},
+                                   key_string);
             }
+          }
 
-            if (cmd->delta_si2.x > 0 && at_end && block->next != 0)
-            {
-              if (is_delete) { op = (N_Op){N_OP_KIND__MERGE_NEXT, block}; }
-              if (is_move)   { op = (N_Op){N_OP_KIND__MOVE_NEXT, block}; }
-            }
-
-            if (op.kind != N_OP_KIND__NONE)
-            {
-              ui_eat_cmd(cmd);
-            }
+          //- kti: Enter -> new note after this node.
+          if (is_focused && removed_node == 0 && signal.flags & UI_SIGNAL_FLAG__COMMIT)
+          {
+            committed_node = node;
           }
         }
 
-        UI_Signal signal = {0};
+        N_Note_Node_Rec rec = n_note_node_rec_depth_first(node, state.root);
 
-        UI_Pref_Height(ui_em(1.8f, 1.0f))
-        UI_Text_Padding(6.0f)
-        {
-          signal = ui_textedit(UI_TEXTEDIT_FLAG__FOCUS_ON_PRESS | UI_TEXTEDIT_FLAG__KEEP_FOCUS_ON_COMMIT |
-                               UI_TEXTEDIT_FLAG__MULTILINE | UI_TEXTEDIT_FLAG__CURSOR_AT_MOUSE,
-                               &state.cursor, &state.mark,
-                               block->buffer, block->capacity,
-                               &block->length,
-                               (String8){block->buffer, block->length},
-                               key_string);
-        }
-
-        if (is_focused && op.kind == N_OP_KIND__NONE)
-        {
-          //- kti: Enter -> split.
-          if (signal.flags & UI_SIGNAL_FLAG__COMMIT)
-          {
-            op = (N_Op){N_OP_KIND__SPLIT, block};
-          }
-
-          //- kti: Up & down leaving the block.
-          for (UI_Cmd *cmd = ui_state->cmds.first; cmd != 0 && op.kind == N_OP_KIND__NONE; cmd = cmd->next)
-          {
-            if (cmd->kind != UI_CMD_KIND__NAVIGATE || cmd->delta_si2.y == 0)
-            {
-              continue;
-            }
-
-            I1       is_up      =  (cmd->delta_si2.y < 0);
-            N_Block  *neighbor  =  is_up ? block->prev : block->next;
-            L1       edge       =  is_up ? 0 : block->length;
-
-            if (cmd->flags & UI_CMD_FLAG__KEEP_MARK)
-            {
-              //- kti: Selections stay inside the block.
-              state.cursor.column = edge;
-            }
-            else if (neighbor != 0)
-            {
-              op = (N_Op){is_up ? N_OP_KIND__MOVE_PREV : N_OP_KIND__MOVE_NEXT, block, .is_vertical = 1};
-            }
-            else
-            {
-              state.cursor.column  =  edge;
-              state.mark           =  state.cursor;
-            }
-
-            ui_eat_cmd(cmd);
-            break;
-          }
-        }
+        depth  +=  rec.push_count - rec.pop_count;
+        node   =   rec.next;
       }
     }
 
@@ -466,91 +510,69 @@ void notes_main(void *)
     ui_end_build();
 
     ////////////////////////////////
-    //~ kti: Apply block edits
+    //~ kti: Apply view edits
 
-    if (op.kind != N_OP_KIND__NONE)
+    if (committed_node != 0)
     {
-      N_Block  *block      =  op.block;
-      N_Block  *cursor_in  =  block;
-      L1       cursor_at   =  state.cursor.column;
-      I1       keep_x      =  0;
+      N_Note_Node *node = n_note_node_alloc(&state, n_note_alloc(&state));
 
-      switch (op.kind)
+      n_note_node_insert(committed_node->parent, committed_node, node);
+
+      state.cursor  =  (Txt_Pt){0};
+      state.mark    =  (Txt_Pt){0};
+      focus_node    =  node;
+    }
+
+    if (removed_node != 0)
+    {
+      //- kti: Neighbouring note nodes in display order.
+      N_Note_Node  *prev_node  =  0;
+      N_Note_Node  *next_node  =  0;
+      I1              passed      =  0;
+
+      for (N_Note_Node *node = state.root; node != 0; node = n_note_node_rec_depth_first(node, state.root).next)
       {
-        default: {} break;
-
-        case N_OP_KIND__SPLIT:
+        if (node == removed_node)
         {
-          cursor_in  =  n_block_split(&state, block, Min(state.cursor.column, state.mark.column), Max(state.cursor.column, state.mark.column));
-          cursor_at  =  0;
-        } break;
-
-        case N_OP_KIND__MERGE_PREV:
+          passed = 1;
+        }
+        else if (node->note != 0)
         {
-          cursor_in  =  block->prev;
-          cursor_at  =  n_block_merge(&state, block->prev, block);
-        } break;
-
-        case N_OP_KIND__MERGE_NEXT:
-        {
-          cursor_at = n_block_merge(&state, block, block->next);
-        } break;
-
-        case N_OP_KIND__MOVE_PREV:
-        case N_OP_KIND__MOVE_NEXT:
-        {
-          I1 is_prev = (op.kind == N_OP_KIND__MOVE_PREV);
-
-          cursor_in  =  is_prev ? block->prev : block->next;
-          cursor_at  =  is_prev ? cursor_in->length : 0;
-
-          if (op.is_vertical)
+          if (!passed)
           {
-            String8            text   =  {cursor_in->buffer, cursor_in->length};
-            UI_Txt_Line_Array  lines  =  ui_txt_lines_from_string(scratch.arena, text, 1);
-            UI_Txt_Line        line   =  lines.v[is_prev ? lines.count - 1 : 0];
-
-            cursor_at = line.min + fc_byte_offset_from_tag_size_string_x_offset(text_font,
-                                                                                text_font_size,
-                                                                                (F1)os_window->pixel_ratio,
-                                                                                0,
-                                                                                text_tab_size,
-                                                                                str8_substr(text, line.min, line.max),
-                                                                                ui_state->textedit_preferred_x);
-            keep_x = 1;
+            prev_node = node;
           }
-        } break;
+          else
+          {
+            next_node = node;
+            break;
+          }
+        }
       }
 
-      state.cursor  =  (Txt_Pt){0, cursor_at};
-      state.mark    =  state.cursor;
-      focus_block   =  cursor_in;
-
-      if (!keep_x)
+      //- kti: Keep at least one note in the view.
+      if (prev_node != 0 || next_node != 0)
       {
-        String8            text   =  {cursor_in->buffer, cursor_in->length};
-        UI_Txt_Line_Array  lines  =  ui_txt_lines_from_string(scratch.arena, text, 1);
-        UI_Txt_Line        line   =  lines.v[ui_txt_line_idx_from_off(lines, cursor_at)];
+        //- kti: Backspace -> end of previous, delete -> start of next.
+        I1 to_prev = (removed_dir < 0) ? (prev_node != 0) : (next_node == 0);
 
-        ui_state->textedit_preferred_x = fc_x_offset_from_tag_size_string_byte_offset(text_font,
-                                                                                      text_font_size,
-                                                                                      (F1)os_window->pixel_ratio,
-                                                                                      0,
-                                                                                      text_tab_size,
-                                                                                      str8_substr(text, line.min, line.max),
-                                                                                      cursor_at - line.min);
+        n_note_node_remove(&state, removed_node);
+
+        focus_node    =  to_prev ? prev_node : next_node;
+        state.cursor  =  (Txt_Pt){0, to_prev ? focus_node->note->length : 0};
+        state.mark    =  state.cursor;
       }
     }
 
     //- kti: Hand over focus.
-    if (focus_block != 0)
+    if (focus_node != 0)
     {
-      UI_Key key = ui_key_from_string(main_box->key, n_key_string_from_block(scratch.arena, focus_block));
+      UI_Key key = ui_key_from_string(main_box->key, n_key_string_from_note_node(scratch.arena, focus_node));
 
       main_box->default_nav_focus_next_hot_key     =  key;
       main_box->default_nav_focus_next_active_key  =  key;
 
-      focus_block = 0;
+      focus_node = 0;
     }
 
     ////////////////////////////////

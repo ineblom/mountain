@@ -2972,8 +2972,9 @@ Internal UI_Signal ui_textedit(UI_Textedit_Flags flags,
   }
 
   UI_Box *box = ui_build_box_from_key(
-    UI_BOX_FLAG__DRAW_BACKGROUND | UI_BOX_FLAG__DRAW_SIDE_BOTTOM | UI_BOX_FLAG__DISABLE_FOCUS_BORDER |
-    (hot_border * UI_BOX_FLAG__DRAW_BORDER) | UI_BOX_FLAG__MOUSE_CLICKABLE | UI_BOX_FLAG__CLICK_TO_FOCUS | UI_BOX_FLAG__CLIP |
+    UI_BOX_FLAG__DRAW_BACKGROUND | UI_BOX_FLAG__DISABLE_FOCUS_BORDER |
+    (hot_border ? UI_BOX_FLAG__DRAW_BORDER : UI_BOX_FLAG__DRAW_SIDE_BOTTOM) |
+    UI_BOX_FLAG__MOUSE_CLICKABLE | UI_BOX_FLAG__CLICK_TO_FOCUS | UI_BOX_FLAG__CLIP |
     ((is_auto_focus_hot || is_auto_focus_active) * UI_BOX_FLAG__KEYBOARD_CLICKABLE) | UI_BOX_FLAG__DRAW_HOT_EFFECTS |
     (is_focus_active || is_focus_active_disabled) * (UI_BOX_FLAG__ALLOW_OVERFLOW_X | UI_BOX_FLAG__VIEW_CLAMP),
     key);

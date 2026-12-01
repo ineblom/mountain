@@ -426,12 +426,6 @@ void notes_main(void *)
     UI_Parent(main_box)
     UI_Pref_Width(ui_pct(1.0f, 1.0f))
     {
-      UI_Font_Size(24.0f)
-      UI_Text_Align(UI_TEXT_ALIGN__CENTER)
-      UI_Pref_Height(ui_text_dim(20.0f, 1.0f))
-      UI_Tag(str8("header"))
-      ui_build_box_from_string(UI_BOX_FLAG__DRAW_TEXT|UI_BOX_FLAG__DRAW_SIDE_BOTTOM, str8("Notes App"));
-
       ui_spacer(ui_px(25.0f, 1.0f));
 
       //- kti: Incoming text this frame, so the focused note can grow before editing.
@@ -481,6 +475,12 @@ void notes_main(void *)
             }
           }
 
+          //- kti: Small gap between notes.
+          if (node != state.root->first_child)
+          {
+            ui_spacer(ui_px(10.0f, 1.0f));
+          }
+
           ui_set_next_pref_height(ui_children_sum(1.0f));
 
           UI_Row()
@@ -491,6 +491,7 @@ void notes_main(void *)
             UI_Pref_Width(ui_pct(1.0f, 0.0f))
             UI_Text_Padding(6.0f)
             {
+              ui_set_next_omit_flags(UI_BOX_FLAG__DRAW_SIDE_BOTTOM);
               ui_textedit(UI_TEXTEDIT_FLAG__FOCUS_ON_PRESS | UI_TEXTEDIT_FLAG__KEEP_FOCUS_ON_COMMIT |
                           UI_TEXTEDIT_FLAG__MULTILINE | UI_TEXTEDIT_FLAG__CURSOR_AT_MOUSE,
                           &state.cursor, &state.mark,

@@ -38,11 +38,9 @@ struct N_State
 
   N_Note *first_free_note;
 
-  //- kti: Empty note at the bottom of the view. Not part of the tree until it gets text.
-  N_Note *draft;
-
   //- kti: View.
   N_Note_Node *root;
+  N_Note_Node *draft; //- kti: Empty note at the bottom. Not in the tree until it gets text.
   N_Note_Node *first_free_node;
   L1           next_node_id;
 
@@ -197,12 +195,7 @@ Internal UI_Cmd *n_first_edit_cmd(UI_State *ui_state)
   return cmd;
 }
 
-Internal I1 n_cmd_is_delete(UI_Cmd *cmd)
-{
-  return cmd != 0 && cmd->kind == UI_CMD_KIND__EDIT && (cmd->flags & UI_CMD_FLAG__DELETE);
-}
-
-Internal void n_note_textedit(N_State *state, N_Note *note, SL1 depth, String8 key_string)
+Internal void n_textedit(N_State *state, B1 *buffer, L1 capacity, L1 *length, SL1 depth, String8 key_string)
 {
   ui_set_next_pref_height(ui_children_sum(1.0f));
 
@@ -214,13 +207,12 @@ Internal void n_note_textedit(N_State *state, N_Note *note, SL1 depth, String8 k
     UI_Pref_Width(ui_pct(1.0f, 0.0f))
     UI_Text_Padding(6.0f)
     {
-      ui_set_next_omit_flags(UI_BOX_FLAG__DRAW_SIDE_BOTTOM);
       ui_textedit(UI_TEXTEDIT_FLAG__FOCUS_ON_PRESS | UI_TEXTEDIT_FLAG__KEEP_FOCUS_ON_COMMIT |
                   UI_TEXTEDIT_FLAG__MULTILINE | UI_TEXTEDIT_FLAG__CURSOR_AT_MOUSE,
                   &state->cursor, &state->mark,
-                  note->buffer, note->capacity,
-                  &note->length,
-                  (String8){note->buffer, note->length},
+                  buffer, capacity,
+                  length,
+                  (String8){buffer, *length},
                   key_string);
     }
   }
@@ -267,12 +259,11 @@ void notes_main(void *)
   
   N_State state = {.arena = arena};
 
-  //- kti: Empty root view, only the draft note.
+  //- kti: Empty root view, only the draft.
   state.root  = n_note_node_alloc(&state, 0);
-  state.draft = n_note_alloc(&state);
+  state.draft = n_note_node_alloc(&state, n_note_alloc(&state));
 
-  N_Note_Node *focus_node  = 0;
-  I1           focus_draft = 1;
+  N_Note_Node *focus_node = state.draft;
 
   L1 running = 1;
 
@@ -285,7 +276,7 @@ void notes_main(void *)
     UI_Cmd_List   ui_cmds = {0};
     OS_Event_List events  = os_poll_events(scratch.arena, frames_requested == 0 ? -1 : 0);
 
-    I1 finish_note = 0;
+    I1 goto_draft = 0;
 
     for (OS_Event *e = events.first; e != 0; e = e->next)
     {
@@ -315,12 +306,12 @@ void notes_main(void *)
         ui_cmd_list_push(scratch.arena, &ui_cmds, cmd);
       }
 
-      //- kti: Ctrl + Enter -> jump to the draft note.
+      //- kti: Ctrl + Enter -> go to the draft.
       if (e->kind == OS_EVENT_KIND__PRESS &&
           e->key == OS_KEY__ENTER &&
           e->modifiers == OS_MODIFIER_FLAG__CTRL)
       {
-        finish_note = 1;
+        goto_draft = 1;
       }
 
       //- kti: Enter + Shift or Enter -> line break.
@@ -475,9 +466,26 @@ void notes_main(void *)
         incoming_text_len += cmd->string.len;
       }
 
+      //- kti: Empty notes without focus are removed from the tree.
+      for (N_Note_Node *node = state.root; node != 0;)
+      {
+        N_Note_Node *next = n_note_node_rec_depth_first(node, state.root).next;
+
+        if (node->note != 0 && node->note->length == 0)
+        {
+          UI_Key key = ui_key_from_string(ui_active_seed_key(), n_key_string_from_note_node(scratch.arena, node));
+
+          if (!ui_is_key_auto_focus_active(key))
+          {
+            n_note_node_remove(&state, node);
+          }
+        }
+
+        node = next;
+      }
+
       //- kti: Walk the view depth first. Every note node is its own textarea.
-      SL1          depth          = 0;
-      N_Note_Node *last_note_node = 0;
+      SL1 depth = 0;
 
       for (N_Note_Node *node = state.root; node != 0;)
       {
@@ -499,7 +507,7 @@ void notes_main(void *)
           {
             UI_Cmd *cmd = n_first_edit_cmd(ui_state);
 
-            if (n_cmd_is_delete(cmd))
+            if (cmd != 0 && cmd->kind == UI_CMD_KIND__EDIT && cmd->flags & UI_CMD_FLAG__DELETE)
             {
               removed_node  =  node;
               removed_dir   =  cmd->delta_si2.x;
@@ -513,9 +521,7 @@ void notes_main(void *)
             ui_spacer(ui_px(10.0f, 1.0f));
           }
 
-          n_note_textedit(&state, note, depth, key_string);
-
-          last_note_node = node;
+          n_textedit(&state, note->buffer, note->capacity, &note->length, depth, key_string);
         }
 
         N_Note_Node_Rec rec = n_note_node_rec_depth_first(node, state.root);
@@ -524,39 +530,23 @@ void notes_main(void *)
         node   =   rec.next;
       }
 
-      //- kti: Draft note at the bottom.
+      //- kti: Draft at the bottom.
       {
-        N_Note  *note        =  state.draft;
-        String8  key_string  =  str8("##draft");
+        N_Note  *note        =  state.draft->note;
+        String8  key_string  =  n_key_string_from_note_node(scratch.arena, state.draft);
         UI_Key   key         =  ui_key_from_string(ui_active_seed_key(), key_string);
-        I1       is_focused  =  ui_is_key_auto_focus_active(key);
 
-        if (is_focused)
+        if (ui_is_key_auto_focus_active(key))
         {
           n_note_reserve(&state, note, note->length + incoming_text_len + 1);
         }
 
-        //- kti: Backspace in the empty draft -> end of the last note.
-        if (is_focused && note->length == 0 && last_note_node != 0)
-        {
-          UI_Cmd *cmd = n_first_edit_cmd(ui_state);
-
-          if (n_cmd_is_delete(cmd) && cmd->delta_si2.x < 0)
-          {
-            ui_eat_cmd(cmd);
-
-            focus_node    =  last_note_node;
-            state.cursor  =  (Txt_Pt){0, last_note_node->note->length};
-            state.mark    =  state.cursor;
-          }
-        }
-
-        if (last_note_node != 0)
+        if (state.root->first_child != 0)
         {
           ui_spacer(ui_px(10.0f, 1.0f));
         }
 
-        n_note_textedit(&state, note, 1, key_string);
+        n_textedit(&state, note->buffer, note->capacity, &note->length, 1, key_string);
       }
     }
 
@@ -566,17 +556,6 @@ void notes_main(void *)
 
     ////////////////////////////////
     //~ kti: Apply view edits
-
-    //- kti: Draft got text -> make it a real note and start a new draft.
-    if (state.draft->length > 0)
-    {
-      N_Note_Node *node = n_note_node_alloc(&state, state.draft);
-
-      n_note_node_insert(state.root, state.root->last_child, node);
-
-      state.draft  =  n_note_alloc(&state);
-      focus_node   =  node;
-    }
 
     if (removed_node != 0)
     {
@@ -607,46 +586,45 @@ void notes_main(void *)
 
       n_note_node_remove(&state, removed_node);
 
-      //- kti: Backspace -> end of previous, delete -> start of next. Past the last note is the draft.
+      //- kti: Backspace -> end of previous, delete -> start of next.
       if (removed_dir < 0 && prev_node != 0)
       {
         focus_node    =  prev_node;
         state.cursor  =  (Txt_Pt){0, prev_node->note->length};
       }
-      else if (next_node != 0)
-      {
-        focus_node    =  next_node;
-        state.cursor  =  (Txt_Pt){0};
-      }
       else
       {
-        focus_draft   =  1;
+        focus_node    =  next_node ? next_node : state.draft;
         state.cursor  =  (Txt_Pt){0};
       }
 
       state.mark = state.cursor;
     }
 
-    //- kti: Ctrl + Enter -> jump to the draft.
-    if (finish_note)
+    //- kti: Draft got text -> put it in the tree and make a new draft. Keeps its key, so focus stays.
+    if (state.draft->note->length > 0)
     {
-      focus_node    =  0;
-      focus_draft   =  1;
+      n_note_node_insert(state.root, state.root->last_child, state.draft);
+
+      state.draft = n_note_node_alloc(&state, n_note_alloc(&state));
+    }
+
+    if (goto_draft)
+    {
+      focus_node    =  state.draft;
       state.cursor  =  (Txt_Pt){0};
       state.mark    =  state.cursor;
     }
 
     //- kti: Hand over focus.
-    if (focus_node != 0 || focus_draft)
+    if (focus_node != 0)
     {
-      String8 key_string = focus_node ? n_key_string_from_note_node(scratch.arena, focus_node) : str8("##draft");
-      UI_Key  key        = ui_key_from_string(main_box->key, key_string);
+      UI_Key key = ui_key_from_string(main_box->key, n_key_string_from_note_node(scratch.arena, focus_node));
 
       main_box->default_nav_focus_next_hot_key     =  key;
       main_box->default_nav_focus_next_active_key  =  key;
 
-      focus_node   =  0;
-      focus_draft  =  0;
+      focus_node = 0;
     }
 
     ////////////////////////////////

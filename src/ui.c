@@ -1469,7 +1469,7 @@ Internal void ui_begin_build(OS_Window *window, OS_Event_List events, UI_Cmd_Lis
 
     if (!ui_box_is_nil(nav_root))
     {
-      if (ui_key_match(ui_key_zero(), nav_root->default_nav_focus_active_key))
+      if (ui_key_match(ui_key_zero(), nav_root->default_nav_focus_next_active_key))
       {
         for (;;)
         {
@@ -1668,7 +1668,7 @@ Internal void ui_begin_build(OS_Window *window, OS_Event_List events, UI_Cmd_Lis
         }
       }
 
-      if (!ui_key_match(ui_key_zero(), nav_root->default_nav_focus_active_key))
+      if (!ui_key_match(ui_key_zero(), nav_root->default_nav_focus_next_active_key))
       {
         for (UI_Cmd *cmd = ui_state->cmds.first, *next = 0; cmd != 0; cmd = next)
         {
@@ -1680,9 +1680,9 @@ Internal void ui_begin_build(OS_Window *window, OS_Event_List events, UI_Cmd_Lis
 
             UI_Box *prev_focus_root = nav_root;
 
-            for (UI_Box *focus_root = ui_box_from_key(nav_root->default_nav_focus_active_key); !ui_box_is_nil(focus_root);)
+            for (UI_Box *focus_root = ui_box_from_key(nav_root->default_nav_focus_next_active_key); !ui_box_is_nil(focus_root);)
             {
-              UI_Box *next_focus_root = ui_box_from_key(focus_root->default_nav_focus_active_key);
+              UI_Box *next_focus_root = ui_box_from_key(focus_root->default_nav_focus_next_active_key);
 
               if (ui_box_is_nil(next_focus_root))
               {
@@ -2952,10 +2952,14 @@ Internal UI_Signal ui_textedit(UI_Textedit_Flags flags,
     mark->column    =  Min(mark->column, edit_string_size_out[0]);
   }
 
-  //- kti: Build top level box. Tagged "focused" while being edited.
+  I1 hot_border = is_focus_hot && !is_focus_active && (flags & UI_TEXTEDIT_FLAG__HOT_BORDER);
   if (is_focus_active)
   {
     ui_set_next_tag(str8("focused"));
+  }
+  else if (hot_border)
+  {
+    ui_set_next_tag(str8("hot"));
   }
 
   //- kti: Multiline layout.
@@ -2969,7 +2973,7 @@ Internal UI_Signal ui_textedit(UI_Textedit_Flags flags,
 
   UI_Box *box = ui_build_box_from_key(
     UI_BOX_FLAG__DRAW_BACKGROUND | UI_BOX_FLAG__DRAW_SIDE_BOTTOM | UI_BOX_FLAG__DISABLE_FOCUS_BORDER |
-    UI_BOX_FLAG__MOUSE_CLICKABLE | UI_BOX_FLAG__CLICK_TO_FOCUS | UI_BOX_FLAG__CLIP |
+    (hot_border * UI_BOX_FLAG__DRAW_BORDER) | UI_BOX_FLAG__MOUSE_CLICKABLE | UI_BOX_FLAG__CLICK_TO_FOCUS | UI_BOX_FLAG__CLIP |
     ((is_auto_focus_hot || is_auto_focus_active) * UI_BOX_FLAG__KEYBOARD_CLICKABLE) | UI_BOX_FLAG__DRAW_HOT_EFFECTS |
     (is_focus_active || is_focus_active_disabled) * (UI_BOX_FLAG__ALLOW_OVERFLOW_X | UI_BOX_FLAG__VIEW_CLAMP),
     key);

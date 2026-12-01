@@ -39,8 +39,7 @@ struct N_State
   N_Note *first_free_note;
 
   //- kti: View.
-  N_Note_Node *root;
-  N_Note_Node *draft; //- kti: Empty note at the bottom. Not in the tree until it gets text.
+  N_Note_Node *root; // The last child is the empty draft.
   N_Note_Node *first_free_node;
   L1           next_node_id;
 
@@ -178,44 +177,40 @@ Internal N_Note_Node_Rec n_note_node_rec_depth_first(N_Note_Node *node, N_Note_N
   return rec;
 }
 
+Internal void n_append_draft(N_State *state)
+{
+  N_Note_Node *node = n_note_node_alloc(state, n_note_alloc(state));
+  n_note_node_insert(state->root, state->root->last_child, node);
+}
+
+Internal N_Note_Node *n_note_neighbour(N_Note_Node *node, N_Note_Node *root, SL1 dir)
+{
+  do
+  {
+    if (dir > 0)
+    {
+      node = n_note_node_rec_depth_first(node, root).next;
+    }
+    else if (node->prev != 0)
+    {
+      node = node->prev;
+      while (node->last_child != 0)
+      {
+        node = node->last_child;
+      }
+    }
+    else
+    {
+      node = node->parent;
+    }
+  } while (node != 0 && node->note == 0 && node != root);
+
+  return node == root ? 0 : node;
+}
+
 Internal String8 n_key_string_from_note_node(Arena *arena, N_Note_Node *node)
 {
   return str8f(arena, "##node_%llu", node->id);
-}
-
-Internal UI_Cmd *n_first_edit_cmd(UI_State *ui_state)
-{
-  UI_Cmd *cmd = ui_state->cmds.first;
-
-  while (cmd != 0 && cmd->kind != UI_CMD_KIND__EDIT && cmd->kind != UI_CMD_KIND__TEXT)
-  {
-    cmd = cmd->next;
-  }
-
-  return cmd;
-}
-
-Internal void n_textedit(N_State *state, B1 *buffer, L1 capacity, L1 *length, SL1 depth, String8 key_string)
-{
-  ui_set_next_pref_height(ui_children_sum(1.0f));
-
-  UI_Row()
-  UI_Pref_Height(ui_em(1.8f, 1.0f))
-  {
-    ui_spacer(ui_em(1.5f * (F1)Max(0, depth - 1), 1.0f));
-
-    UI_Pref_Width(ui_pct(1.0f, 0.0f))
-    UI_Text_Padding(6.0f)
-    {
-      ui_textedit(UI_TEXTEDIT_FLAG__FOCUS_ON_PRESS | UI_TEXTEDIT_FLAG__KEEP_FOCUS_ON_COMMIT |
-                  UI_TEXTEDIT_FLAG__MULTILINE | UI_TEXTEDIT_FLAG__CURSOR_AT_MOUSE,
-                  &state->cursor, &state->mark,
-                  buffer, capacity,
-                  length,
-                  (String8){buffer, *length},
-                  key_string);
-    }
-  }
 }
 
 void notes_main(void *)
@@ -245,6 +240,7 @@ void notes_main(void *)
     UI_ThemeColor(0.60f, 0.60f, 0.60f, 1.0f,  str8("button"), str8("text")),
 
     //- kti: Textedit
+    UI_ThemeColor(0.80f, 0.80f, 0.80f, 1.0f,  str8("textedit"), str8("hot"), str8("border")),
     UI_ThemeColor(0.10f, 0.30f, 0.90f, 0.2f,  str8("selection")),
     UI_ThemeColor(0.60f, 0.60f, 0.60f, 1.0f,  str8("textedit"), str8("text")),
     UI_ThemeColor(0.10f, 0.30f, 0.90f, 1.0f,  str8("textedit"), str8("focused"), str8("border")),
@@ -256,14 +252,16 @@ void notes_main(void *)
   };
 
   L1 frames_requested = 2;
-  
+
   N_State state = {.arena = arena};
 
   //- kti: Empty root view, only the draft.
-  state.root  = n_note_node_alloc(&state, 0);
-  state.draft = n_note_node_alloc(&state, n_note_alloc(&state));
+  state.root = n_note_node_alloc(&state, 0);
+  n_append_draft(&state);
 
-  N_Note_Node *focus_node = state.draft;
+  ui_state_equip(ui_state);
+  String8 font_path = str8f(arena, "%s/.local/share/fonts/Bloomberg-PropU_N.ttf", getenv("HOME"));
+  FC_Tag prop_font = fc_tag_from_path(font_path);
 
   L1 running = 1;
 
@@ -271,361 +269,263 @@ void notes_main(void *)
   {
     F1 animation_dt = 1.0f / 60.0f;
 
-    Temp_Arena scratch = scratch_begin(0, 0);
-
-    UI_Cmd_List   ui_cmds = {0};
-    OS_Event_List events  = os_poll_events(scratch.arena, frames_requested == 0 ? -1 : 0);
-
-    I1 goto_draft = 0;
-
-    for (OS_Event *e = events.first; e != 0; e = e->next)
-    {
-      if (e->kind == OS_EVENT_KIND__WINDOW_CLOSE)
-      {
-        running = 0;
-      }
-
-      //- kti: Escape
-      if (e->kind == OS_EVENT_KIND__PRESS && e->key == OS_KEY__ESC)
-      {
-        UI_Cmd cmd = {
-          .kind = UI_CMD_KIND__CANCEL,
-          .timestamp_ns = e->timestamp_ns,
-        };
-        ui_cmd_list_push(scratch.arena, &ui_cmds, cmd);
-      }
-
-      //- kti: Text.
-      if (e->kind == OS_EVENT_KIND__TEXT)
-      {
-        UI_Cmd cmd = {
-          .kind = UI_CMD_KIND__TEXT,
-          .string = {e->text, e->text_len},
-          .timestamp_ns = e->timestamp_ns,
-        };
-        ui_cmd_list_push(scratch.arena, &ui_cmds, cmd);
-      }
-
-      //- kti: Ctrl + Enter -> go to the draft.
-      if (e->kind == OS_EVENT_KIND__PRESS &&
-          e->key == OS_KEY__ENTER &&
-          e->modifiers == OS_MODIFIER_FLAG__CTRL)
-      {
-        goto_draft = 1;
-      }
-
-      //- kti: Enter + Shift or Enter -> line break.
-      if (e->kind == OS_EVENT_KIND__PRESS &&
-          e->key == OS_KEY__ENTER &&
-          (e->modifiers == 0 || e->modifiers == OS_MODIFIER_FLAG__SHIFT))
-      {
-        UI_Cmd cmd = {
-          .kind = UI_CMD_KIND__TEXT,
-          .string = str8("\n"),
-          .timestamp_ns = e->timestamp_ns,
-        };
-        ui_cmd_list_push(scratch.arena, &ui_cmds, cmd);
-      }
-
-      //- kti: Up & Down
-      if (e->kind == OS_EVENT_KIND__PRESS && (e->key == OS_KEY__UP || e->key == OS_KEY__DOWN))
-      {
-        UI_Cmd_Flags flags = 0;
-
-        if (e->modifiers & OS_MODIFIER_FLAG__SHIFT)
-        {
-          flags |= UI_CMD_FLAG__KEEP_MARK;
-        }
-
-        UI_Cmd cmd = {
-          .kind         = UI_CMD_KIND__NAVIGATE,
-          .delta_unit   = UI_CMD_DELTA_UNIT__CHAR,
-          .flags        = flags,
-          .delta_si2    = {{0, (e->key == OS_KEY__UP) ? -1 : 1}},
-          .timestamp_ns = e->timestamp_ns,
-        };
-
-        ui_cmd_list_push(scratch.arena, &ui_cmds, cmd);
-      }
-
-      //- kti: Left & Right
-      if (e->kind == OS_EVENT_KIND__PRESS && (e->key == OS_KEY__LEFT || e->key == OS_KEY__RIGHT))
-      {
-        UI_Cmd_Delta_Unit delta_unit = UI_CMD_DELTA_UNIT__CHAR;
-        UI_Cmd_Flags      flags      = UI_CMD_FLAG__CAP_AT_LINE;
-
-        if (e->modifiers & OS_MODIFIER_FLAG__CTRL)
-        {
-          delta_unit = UI_CMD_DELTA_UNIT__WORD;
-        }
-
-        if (e->modifiers & OS_MODIFIER_FLAG__SHIFT)
-        {
-          flags |= UI_CMD_FLAG__KEEP_MARK;
-        }
-        else
-        {
-          flags |= UI_CMD_FLAG__PICK_SELECT_SIDE;
-        }
-
-        UI_Cmd cmd = {
-          .kind         = UI_CMD_KIND__NAVIGATE,
-          .delta_unit   = delta_unit,
-          .flags        = flags,
-          .delta_si2    = {{(e->key == OS_KEY__LEFT) ? -1 : 1, 0}},
-          .timestamp_ns = e->timestamp_ns,
-        };
-
-        ui_cmd_list_push(scratch.arena, &ui_cmds, cmd);
-      }
-
-      //- kti: Home & End
-      if (e->kind == OS_EVENT_KIND__PRESS && (e->key == OS_KEY__HOME || e->key == OS_KEY__END))
-      {
-        UI_Cmd_Flags flags = UI_CMD_FLAG__CAP_AT_LINE;
-
-        if (e->modifiers & OS_MODIFIER_FLAG__SHIFT)
-        {
-          flags |= UI_CMD_FLAG__KEEP_MARK;
-        }
-
-        UI_Cmd cmd = {
-          .kind         = UI_CMD_KIND__NAVIGATE,
-          .delta_unit   = UI_CMD_DELTA_UNIT__LINE,
-          .flags        = flags,
-          .delta_si2    = {{(e->key == OS_KEY__HOME) ? -1 : 1, 0}},
-          .timestamp_ns = e->timestamp_ns,
-        };
-
-        ui_cmd_list_push(scratch.arena, &ui_cmds, cmd);
-      }
-
-      //- kti: Backspace & Delete
-      if (e->kind == OS_EVENT_KIND__PRESS && (e->key == OS_KEY__BACKSPACE || e->key == OS_KEY__DELETE))
-      {
-        UI_Cmd_Delta_Unit delta_unit = UI_CMD_DELTA_UNIT__CHAR;
-
-        if (e->modifiers & OS_MODIFIER_FLAG__CTRL)
-        {
-          delta_unit = UI_CMD_DELTA_UNIT__WORD;
-        }
-
-        UI_Cmd cmd = {
-          .kind         = UI_CMD_KIND__EDIT,
-          .delta_unit   = delta_unit,
-          .flags        = UI_CMD_FLAG__CAP_AT_LINE | UI_CMD_FLAG__ZERO_DELTA_ON_SELECT | UI_CMD_FLAG__DELETE,
-          .delta_si2    = {{(e->key == OS_KEY__BACKSPACE) ? -1 : 1, 0}},
-          .timestamp_ns = e->timestamp_ns,
-        };
-
-        ui_cmd_list_push(scratch.arena, &ui_cmds, cmd);
-      }
-    }
-
-    ////////////////////////////////
-    //~ kti: Build UI
+    Temp_Arena input = scratch_begin(0, 0);
+    OS_Event_List pending = os_poll_events(input.arena, frames_requested == 0 ? -1 : 0);
+    I1 had_input = pending.first != 0;
 
     fc_frame();
-
-    CString user_home = getenv("HOME");
-    String8 prop_font_path  = str8f(scratch.arena, "%s/.local/share/fonts/Bloomberg-PropU_N.ttf", user_home);
-    String8 fixed_font_path = str8f(scratch.arena, "%s/.local/share/fonts/Bloomberg-FixedU_N.ttf", user_home);
-
-    FC_Tag prop_font  = fc_tag_from_path(prop_font_path);
-    FC_Tag fixed_font = fc_tag_from_path(fixed_font_path);
-
-    ui_state_equip(ui_state);
-    ui_begin_build(os_window, events, ui_cmds, &theme, animation_dt);
-    ui_push_font(prop_font);
-
-    ui_spacer(ui_pct(0.5f, 0.0f));
-
-    UI_Box *main_box = 0;
-
-    N_Note_Node *removed_node = 0;
-    SL1          removed_dir  = 0;
-
-    UI_Focus(UI_FOCUS_KIND__ON)
+    do
     {
-      ui_set_next_pref_width(ui_pct(0.90f, 1.0f));
-      ui_set_next_pref_height(ui_pct(1.0f, 1.0f));
-      ui_set_next_child_layout_axis(AXIS__Y);
-      main_box = ui_build_box_from_string(UI_BOX_FLAG__DEFAULT_FOCUS_NAV, str8("main_section"));
-    }
-
-    UI_Parent(main_box)
-    UI_Pref_Width(ui_pct(1.0f, 1.0f))
-    {
-      ui_spacer(ui_px(25.0f, 1.0f));
-
-      //- kti: Incoming text this frame, so the focused note can grow before editing.
+      Temp_Arena scratch = scratch_begin(0, 0);
+      OS_Event_List events = {0};
+      UI_Cmd_List ui_cmds = {0};
       L1 incoming_text_len = 0;
+      I1 goto_draft = 0;
+      SL1 focus_dir = 0;
 
-      for (UI_Cmd *cmd = ui_state->cmds.first; cmd != 0; cmd = cmd->next)
+      // Focus is committed at the next build. Apply a focus-changing press
+      // between the edits on either side of it, then draw once per poll.
+      while (pending.first != 0)
       {
-        incoming_text_len += cmd->string.len;
-      }
-
-      //- kti: Empty notes without focus are removed from the tree.
-      for (N_Note_Node *node = state.root; node != 0;)
-      {
-        N_Note_Node *next = n_note_node_rec_depth_first(node, state.root).next;
-
-        if (node->note != 0 && node->note->length == 0)
+        OS_Event *e = pending.first;
+        I1 focus_press = e->kind == OS_EVENT_KIND__PRESS &&
+                         (e->key == OS_KEY__TAB || e->key == OS_KEY__ENTER || e->key == OS_KEY__ESC ||
+                          e->key == OS_MOUSE_BUTTON__LEFT || e->key == OS_KEY__BACKSPACE || e->key == OS_KEY__DELETE);
+        if (focus_press && events.count != 0)
         {
-          UI_Key key = ui_key_from_string(ui_active_seed_key(), n_key_string_from_note_node(scratch.arena, node));
+          break;
+        }
 
-          if (!ui_is_key_auto_focus_active(key))
+        DLLRemove(pending.first, pending.last, e);
+        DLLPushBack(events.first, events.last, e);
+        events.count += 1;
+        pending.count -= 1;
+
+        UI_Cmd cmd = {.timestamp_ns = e->timestamp_ns};
+        if (e->kind == OS_EVENT_KIND__WINDOW_CLOSE)
+        {
+          running = 0;
+        }
+        else if (e->kind == OS_EVENT_KIND__TEXT)
+        {
+          cmd.kind = UI_CMD_KIND__TEXT;
+          cmd.string = (String8){e->text, e->text_len};
+        }
+        else if (e->kind == OS_EVENT_KIND__PRESS)
+        {
+          switch (e->key)
           {
-            n_note_node_remove(&state, node);
+            case OS_KEY__ESC: cmd.kind = UI_CMD_KIND__CANCEL; break;
+            case OS_KEY__TAB:
+            {
+              if (e->modifiers == 0 || e->modifiers == OS_MODIFIER_FLAG__SHIFT)
+              {
+                focus_dir = e->modifiers ? -1 : +1;
+              }
+            } break;
+            case OS_KEY__ENTER:
+            {
+              if (e->modifiers == OS_MODIFIER_FLAG__CTRL)
+              {
+                goto_draft = 1;
+              }
+              else if (e->modifiers == 0 || e->modifiers == OS_MODIFIER_FLAG__SHIFT)
+              {
+                cmd.kind = UI_CMD_KIND__TEXT;
+                cmd.string = str8("\n");
+              }
+            } break;
+            case OS_KEY__UP:
+            case OS_KEY__DOWN:
+            {
+              cmd.kind = UI_CMD_KIND__NAVIGATE;
+              cmd.delta_unit = UI_CMD_DELTA_UNIT__CHAR;
+              cmd.delta_si2.y = e->key == OS_KEY__UP ? -1 : 1;
+            } break;
+            case OS_KEY__LEFT:
+            case OS_KEY__RIGHT:
+            {
+              cmd.kind = UI_CMD_KIND__NAVIGATE;
+              cmd.delta_unit = e->modifiers & OS_MODIFIER_FLAG__CTRL ? UI_CMD_DELTA_UNIT__WORD : UI_CMD_DELTA_UNIT__CHAR;
+              cmd.flags = UI_CMD_FLAG__CAP_AT_LINE;
+              if (!(e->modifiers & OS_MODIFIER_FLAG__SHIFT))
+              {
+                cmd.flags |= UI_CMD_FLAG__PICK_SELECT_SIDE;
+              }
+              cmd.delta_si2.x = e->key == OS_KEY__LEFT ? -1 : 1;
+            } break;
+            case OS_KEY__HOME:
+            case OS_KEY__END:
+            {
+              cmd.kind = UI_CMD_KIND__NAVIGATE;
+              cmd.delta_unit = UI_CMD_DELTA_UNIT__LINE;
+              cmd.flags = UI_CMD_FLAG__CAP_AT_LINE;
+              cmd.delta_si2.x = e->key == OS_KEY__HOME ? -1 : 1;
+            } break;
+            case OS_KEY__BACKSPACE:
+            case OS_KEY__DELETE:
+            {
+              cmd.kind = UI_CMD_KIND__EDIT;
+              cmd.delta_unit = e->modifiers & OS_MODIFIER_FLAG__CTRL ? UI_CMD_DELTA_UNIT__WORD : UI_CMD_DELTA_UNIT__CHAR;
+              cmd.flags = UI_CMD_FLAG__CAP_AT_LINE | UI_CMD_FLAG__ZERO_DELTA_ON_SELECT | UI_CMD_FLAG__DELETE;
+              cmd.delta_si2.x = e->key == OS_KEY__BACKSPACE ? -1 : 1;
+            } break;
+          }
+          if (cmd.kind == UI_CMD_KIND__NAVIGATE && e->modifiers & OS_MODIFIER_FLAG__SHIFT)
+          {
+            cmd.flags |= UI_CMD_FLAG__KEEP_MARK;
           }
         }
 
-        node = next;
+        if (cmd.kind != UI_CMD_KIND__NULL)
+        {
+          ui_cmd_list_push(scratch.arena, &ui_cmds, cmd);
+          incoming_text_len += cmd.string.len;
+        }
+        if (focus_press)
+        {
+          break;
+        }
       }
 
-      //- kti: Walk the view depth first. Every note node is its own textarea.
-      SL1 depth = 0;
+      ui_begin_build(os_window, events, ui_cmds, &theme, pending.first == 0 ? animation_dt : 0);
+      ui_push_font(prop_font);
 
-      for (N_Note_Node *node = state.root; node != 0;)
+      ui_spacer(ui_pct(0.5f, 0.0f));
+
+      UI_Box *main_box = 0;
+      N_Note_Node *focused = 0;
+      I1 remove_focused = 0;
+
+      UI_Focus(UI_FOCUS_KIND__ON)
       {
-        N_Note *note = node->note;
+        ui_set_next_pref_width(ui_pct(0.90f, 1.0f));
+        ui_set_next_pref_height(ui_pct(1.0f, 1.0f));
+        ui_set_next_child_layout_axis(AXIS__Y);
+        main_box = ui_build_box_from_string(UI_BOX_FLAG__DEFAULT_FOCUS_NAV, str8("main_section"));
+      }
 
-        if (note != 0)
+      UI_Parent(main_box)
+      UI_Pref_Width(ui_pct(1.0f, 1.0f))
+      {
+        if (main_box->first_touch_build_index == ui_state->build_index)
         {
-          String8  key_string  =  n_key_string_from_note_node(scratch.arena, node);
-          UI_Key   key         =  ui_key_from_string(ui_active_seed_key(), key_string);
-          I1       is_focused  =  ui_is_key_auto_focus_active(key);
+          UI_Key key = ui_key_from_string(main_box->key, n_key_string_from_note_node(scratch.arena, state.root->last_child));
+          main_box->default_nav_focus_hot_key = main_box->default_nav_focus_next_hot_key = key;
+          main_box->default_nav_focus_active_key = main_box->default_nav_focus_next_active_key = key;
+        }
 
-          if (is_focused)
+        ui_spacer(ui_px(25.0f, 1.0f));
+
+        //- kti: Walk the view depth first. Every note node is its own textarea.
+        SL1 depth = 0;
+
+        for (N_Note_Node *node = state.root; node != 0;)
+        {
+          N_Note_Node_Rec rec = n_note_node_rec_depth_first(node, state.root);
+          N_Note *note = node->note;
+          if (note != 0)
           {
-            n_note_reserve(&state, note, note->length + incoming_text_len + 1);
-          }
-
-          //- kti: Deleting in an empty note -> remove it. Only if nothing gets typed before the delete.
-          if (is_focused && note->length == 0)
-          {
-            UI_Cmd *cmd = n_first_edit_cmd(ui_state);
-
-            if (cmd != 0 && cmd->kind == UI_CMD_KIND__EDIT && cmd->flags & UI_CMD_FLAG__DELETE)
+            String8 key_string = n_key_string_from_note_node(scratch.arena, node);
+            UI_Key key = ui_key_from_string(main_box->key, key_string);
+            I1 is_focused = ui_is_key_auto_focus_active(key);
+            if (!is_focused && note->length == 0 && node != state.root->last_child)
             {
-              removed_node  =  node;
-              removed_dir   =  cmd->delta_si2.x;
-              ui_eat_cmd(cmd);
+              n_note_node_remove(&state, node);
+              // Children take the removed row's depth.
+              depth -= rec.pop_count;
+              node = rec.next;
+              continue;
+            }
+
+            if (is_focused)
+            {
+              focused = node;
+              n_note_reserve(&state, note, note->length + incoming_text_len + 1);
+              UI_Cmd *cmd = ui_state->cmds.first;
+              if (node != state.root->last_child && note->length == 0 &&
+                  cmd != 0 && cmd->kind == UI_CMD_KIND__EDIT && (cmd->flags & UI_CMD_FLAG__DELETE))
+              {
+                remove_focused = 1;
+                focus_dir = cmd->delta_si2.x;
+                ui_eat_cmd(cmd);
+              }
+            }
+
+            //- kti: Small gap between notes.
+            if (node != state.root->first_child)
+            {
+              ui_spacer(ui_px(10.0f, 1.0f));
+            }
+
+            ui_set_next_pref_height(ui_children_sum(1.0f));
+
+            UI_Row()
+            UI_Pref_Height(ui_em(1.8f, 1.0f))
+            {
+              ui_spacer(ui_em(1.5f * (F1)Max(0, depth - 1), 1.0f));
+
+              UI_Pref_Width(ui_pct(1.0f, 0.0f))
+              UI_Text_Padding(6.0f)
+              {
+                ui_textedit(UI_TEXTEDIT_FLAG__FOCUS_ON_PRESS | UI_TEXTEDIT_FLAG__KEEP_FOCUS_ON_COMMIT |
+                            UI_TEXTEDIT_FLAG__MULTILINE | UI_TEXTEDIT_FLAG__CURSOR_AT_MOUSE | UI_TEXTEDIT_FLAG__HOT_BORDER,
+                            &state.cursor, &state.mark,
+                            note->buffer, note->capacity, &note->length,
+                            (String8){note->buffer, note->length},
+                            key_string);
+              }
             }
           }
 
-          //- kti: Small gap between notes.
-          if (node != state.root->first_child)
+          depth  +=  rec.push_count - rec.pop_count;
+          node   =   rec.next;
+        }
+      }
+
+      ui_spacer(ui_pct(0.5f, 0.0f));
+
+      if (state.root->last_child->note->length > 0)
+      {
+        n_append_draft(&state);
+      }
+
+      N_Note_Node *target = 0;
+      I1 at_end = 0;
+      if (goto_draft)
+      {
+        target = state.root->last_child;
+      }
+      else if (focused != 0 && focus_dir != 0)
+      {
+        target = n_note_neighbour(focused, state.root, focus_dir);
+        at_end = !remove_focused || focus_dir < 0;
+        if (remove_focused)
+        {
+          // Backspace at the first note goes to the start of its successor.
+          if (target == 0)
           {
-            ui_spacer(ui_px(10.0f, 1.0f));
+            target = n_note_neighbour(focused, state.root, +1);
+            at_end = 0;
           }
-
-          n_textedit(&state, note->buffer, note->capacity, &note->length, depth, key_string);
+          n_note_node_remove(&state, focused);
         }
-
-        N_Note_Node_Rec rec = n_note_node_rec_depth_first(node, state.root);
-
-        depth  +=  rec.push_count - rec.pop_count;
-        node   =   rec.next;
       }
 
-      //- kti: Draft at the bottom.
+      if (target != 0)
       {
-        N_Note  *note        =  state.draft->note;
-        String8  key_string  =  n_key_string_from_note_node(scratch.arena, state.draft);
-        UI_Key   key         =  ui_key_from_string(ui_active_seed_key(), key_string);
+        N_Note *note = target->note;
+        state.cursor = (Txt_Pt){0, at_end ? note->length : 0};
+        state.mark = state.cursor;
+        ui_state->textedit_preferred_x = ui_textedit_x_offset_from_off((String8){note->buffer, note->length}, 1, state.cursor.column);
 
-        if (ui_is_key_auto_focus_active(key))
-        {
-          n_note_reserve(&state, note, note->length + incoming_text_len + 1);
-        }
-
-        if (state.root->first_child != 0)
-        {
-          ui_spacer(ui_px(10.0f, 1.0f));
-        }
-
-        n_textedit(&state, note->buffer, note->capacity, &note->length, 1, key_string);
-      }
-    }
-
-    ui_spacer(ui_pct(0.5f, 0.0f));
-
-    ui_end_build();
-
-    ////////////////////////////////
-    //~ kti: Apply view edits
-
-    if (removed_node != 0)
-    {
-      //- kti: Neighbouring note nodes in display order.
-      N_Note_Node  *prev_node  =  0;
-      N_Note_Node  *next_node  =  0;
-      I1            passed     =  0;
-
-      for (N_Note_Node *node = state.root; node != 0; node = n_note_node_rec_depth_first(node, state.root).next)
-      {
-        if (node == removed_node)
-        {
-          passed = 1;
-        }
-        else if (node->note != 0)
-        {
-          if (!passed)
-          {
-            prev_node = node;
-          }
-          else
-          {
-            next_node = node;
-            break;
-          }
-        }
+        UI_Key key = ui_key_from_string(main_box->key, n_key_string_from_note_node(scratch.arena, target));
+        main_box->default_nav_focus_next_hot_key = main_box->default_nav_focus_next_active_key = key;
       }
 
-      n_note_node_remove(&state, removed_node);
-
-      //- kti: Backspace -> end of previous, delete -> start of next.
-      if (removed_dir < 0 && prev_node != 0)
-      {
-        focus_node    =  prev_node;
-        state.cursor  =  (Txt_Pt){0, prev_node->note->length};
-      }
-      else
-      {
-        focus_node    =  next_node ? next_node : state.draft;
-        state.cursor  =  (Txt_Pt){0};
-      }
-
-      state.mark = state.cursor;
-    }
-
-    //- kti: Draft got text -> put it in the tree and make a new draft. Keeps its key, so focus stays.
-    if (state.draft->note->length > 0)
-    {
-      n_note_node_insert(state.root, state.root->last_child, state.draft);
-
-      state.draft = n_note_node_alloc(&state, n_note_alloc(&state));
-    }
-
-    if (goto_draft)
-    {
-      focus_node    =  state.draft;
-      state.cursor  =  (Txt_Pt){0};
-      state.mark    =  state.cursor;
-    }
-
-    //- kti: Hand over focus.
-    if (focus_node != 0)
-    {
-      UI_Key key = ui_key_from_string(main_box->key, n_key_string_from_note_node(scratch.arena, focus_node));
-
-      main_box->default_nav_focus_next_hot_key     =  key;
-      main_box->default_nav_focus_next_active_key  =  key;
-
-      focus_node = 0;
-    }
+      ui_end_build();
+      scratch_end(scratch);
+    } while (pending.first != 0);
 
     ////////////////////////////////
     //~ kti: Draw
@@ -642,14 +542,14 @@ void notes_main(void *)
     dr_pop_bucket();
     gfx_window_end_frame(os_window, gfx_window);
 
-    scratch_end(scratch);
+    scratch_end(input);
 
     if (frames_requested > 0)
     {
       frames_requested -= 1;
     }
 
-    if (ui_state->animation_active || events.count > 0)
+    if (ui_state->animation_active || had_input)
     {
       frames_requested = 1;
     }

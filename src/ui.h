@@ -442,6 +442,7 @@ enum
   UI_TEXTEDIT_FLAG__MULTILINE             =  (1 << 2),
 
   UI_TEXTEDIT_FLAG__CURSOR_AT_MOUSE       =  (1 << 3),
+  UI_TEXTEDIT_FLAG__HOT_BORDER            =  (1 << 4),
 };
 
 #include "ui.meta.h"

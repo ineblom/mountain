@@ -245,6 +245,8 @@ void notes_main(void *)
     UI_Cmd_List   ui_cmds = {0};
     OS_Event_List events  = os_poll_events(scratch.arena, frames_requested == 0 ? -1 : 0);
 
+    I1 finish_note = 0;
+
     for (OS_Event *e = events.first; e != 0; e = e->next)
     {
       if (e->kind == OS_EVENT_KIND__WINDOW_CLOSE)
@@ -273,8 +275,18 @@ void notes_main(void *)
         ui_cmd_list_push(scratch.arena, &ui_cmds, cmd);
       }
 
-      //- kti: Shift + Enter -> line break.
-      if (e->kind == OS_EVENT_KIND__PRESS && e->key == OS_KEY__ENTER && e->modifiers == OS_MODIFIER_FLAG__SHIFT)
+      //- kti: Ctrl + Enter -> finish note.
+      if (e->kind == OS_EVENT_KIND__PRESS &&
+          e->key == OS_KEY__ENTER &&
+          e->modifiers == OS_MODIFIER_FLAG__CTRL)
+      {
+        finish_note = 1;
+      }
+
+      //- kti: Enter + Shift or Enter -> line break.
+      if (e->kind == OS_EVENT_KIND__PRESS &&
+          e->key == OS_KEY__ENTER &&
+          (e->modifiers == 0 || e->modifiers == OS_MODIFIER_FLAG__SHIFT))
       {
         UI_Cmd cmd = {
           .kind = UI_CMD_KIND__TEXT,
@@ -469,8 +481,6 @@ void notes_main(void *)
             }
           }
 
-          UI_Signal signal = {0};
-
           ui_set_next_pref_height(ui_children_sum(1.0f));
 
           UI_Row()
@@ -481,18 +491,18 @@ void notes_main(void *)
             UI_Pref_Width(ui_pct(1.0f, 0.0f))
             UI_Text_Padding(6.0f)
             {
-              signal = ui_textedit(UI_TEXTEDIT_FLAG__FOCUS_ON_PRESS | UI_TEXTEDIT_FLAG__KEEP_FOCUS_ON_COMMIT |
-                                   UI_TEXTEDIT_FLAG__MULTILINE | UI_TEXTEDIT_FLAG__CURSOR_AT_MOUSE,
-                                   &state.cursor, &state.mark,
-                                   note->buffer, note->capacity,
-                                   &note->length,
-                                   (String8){note->buffer, note->length},
-                                   key_string);
+              ui_textedit(UI_TEXTEDIT_FLAG__FOCUS_ON_PRESS | UI_TEXTEDIT_FLAG__KEEP_FOCUS_ON_COMMIT |
+                          UI_TEXTEDIT_FLAG__MULTILINE | UI_TEXTEDIT_FLAG__CURSOR_AT_MOUSE,
+                          &state.cursor, &state.mark,
+                          note->buffer, note->capacity,
+                          &note->length,
+                          (String8){note->buffer, note->length},
+                          key_string);
             }
           }
 
-          //- kti: Enter -> new note after this node.
-          if (is_focused && removed_node == 0 && signal.flags & UI_SIGNAL_FLAG__COMMIT)
+          //- kti: Cmd/Ctrl + Enter -> new note after this node.
+          if (is_focused && removed_node == 0 && finish_note)
           {
             committed_node = node;
           }

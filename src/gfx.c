@@ -959,11 +959,21 @@ Internal void gfx_init()
 
   vkEnumeratePhysicalDevices(gfx_state->instance, &device_count, physical_devices);
 
+  // NOTE(kti): Prefer RADV. AMDVLK's Wayland WSI busy-loops wl_display.sync while
+  // waiting for frame callbacks, which pins a core whenever the compositor withholds them.
   for (L1 i = 0; i < device_count; i += 1)
   {
-    VkPhysicalDeviceProperties props = {0};
+    VkPhysicalDeviceDriverProperties driver_props = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceProperties2      props2       = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver_props};
 
-    vkGetPhysicalDeviceProperties(physical_devices[i], &props);
+    vkGetPhysicalDeviceProperties2(physical_devices[i], &props2);
+
+    if (gfx_state->physical_device && driver_props.driverID != VK_DRIVER_ID_MESA_RADV)
+    {
+      continue;
+    }
+
+    VkPhysicalDeviceProperties props = props2.properties;
 
     I1 queue_family_count = 0;
 
@@ -985,11 +995,6 @@ Internal void gfx_init()
         gfx_state->present_queue_index         =  j;
         break;
       }
-    }
-
-    if (gfx_state->physical_device)
-    {
-      break;
     }
   }
 

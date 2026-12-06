@@ -43,6 +43,7 @@
   X(vkResetCommandPool)                                                                                                \
   X(vkCreateImageView)                                                                                                 \
   X(vkGetPhysicalDeviceFeatures2)                                                                                      \
+  X(vkGetPhysicalDeviceProperties2)                                                                                    \
   X(vkGetDeviceQueue)                                                                                                  \
   X(vkCreatePipelineLayout)                                                                                            \
   X(vkCreateGraphicsPipelines)                                                                                         \

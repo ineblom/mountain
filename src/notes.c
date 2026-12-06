@@ -26,7 +26,7 @@ struct N_Note_Node
 typedef struct N_Note_Node_Rec N_Note_Node_Rec;
 struct N_Note_Node_Rec
 {
-  N_Note_Node *next;
+  N_Note_Node *next; 
   SL1          push_count;
   SL1          pop_count;
 };
@@ -35,7 +35,7 @@ typedef struct N_State N_State;
 struct N_State
 {
   Arena *arena;
-
+    
   N_Note *first_free_note;
 
   //- kti: View.
@@ -257,9 +257,11 @@ void notes_main(void *)
 
   //- kti: Empty root view, only the draft.
   state.root = n_note_node_alloc(&state, 0);
+
   n_append_draft(&state);
 
   ui_state_equip(ui_state);
+
   String8 font_path = str8f(arena, "%s/.local/share/fonts/Bloomberg-PropU_N.ttf", getenv("HOME"));
   FC_Tag prop_font = fc_tag_from_path(font_path);
 
@@ -269,28 +271,30 @@ void notes_main(void *)
   {
     F1 animation_dt = 1.0f / 60.0f;
 
-    Temp_Arena input = scratch_begin(0, 0);
-    OS_Event_List pending = os_poll_events(input.arena, frames_requested == 0 ? -1 : 0);
-    I1 had_input = pending.first != 0;
+    Temp_Arena    input     = scratch_begin(0, 0);
+    OS_Event_List pending   = os_poll_events(input.arena, frames_requested == 0 ? -1 : 0);
+    I1            had_input = pending.first != 0;
 
     fc_frame();
     do
     {
-      Temp_Arena scratch = scratch_begin(0, 0);
-      OS_Event_List events = {0};
-      UI_Cmd_List ui_cmds = {0};
-      L1 incoming_text_len = 0;
-      I1 goto_draft = 0;
-      SL1 focus_dir = 0;
+      Temp_Arena    scratch           = scratch_begin(0, 0);
+      OS_Event_List events            = {0};
+      UI_Cmd_List   ui_cmds           = {0};
+      L1            incoming_text_len = 0;
+      I1            goto_draft        = 0;
+      SL1           focus_dir         = 0;
 
       // Focus is committed at the next build. Apply a focus-changing press
       // between the edits on either side of it, then draw once per poll.
       while (pending.first != 0)
       {
         OS_Event *e = pending.first;
+
         I1 focus_press = e->kind == OS_EVENT_KIND__PRESS &&
                          (e->key == OS_KEY__TAB || e->key == OS_KEY__ENTER || e->key == OS_KEY__ESC ||
                           e->key == OS_MOUSE_BUTTON__LEFT || e->key == OS_KEY__BACKSPACE || e->key == OS_KEY__DELETE);
+
         if (focus_press && events.count != 0)
         {
           break;
@@ -298,6 +302,7 @@ void notes_main(void *)
 
         DLLRemove(pending.first, pending.last, e);
         DLLPushBack(events.first, events.last, e);
+
         events.count += 1;
         pending.count -= 1;
 
@@ -382,6 +387,7 @@ void notes_main(void *)
           ui_cmd_list_push(scratch.arena, &ui_cmds, cmd);
           incoming_text_len += cmd.string.len;
         }
+
         if (focus_press)
         {
           break;
@@ -393,15 +399,16 @@ void notes_main(void *)
 
       ui_spacer(ui_pct(0.5f, 0.0f));
 
-      UI_Box *main_box = 0;
-      N_Note_Node *focused = 0;
-      I1 remove_focused = 0;
+      UI_Box      *main_box       = 0;
+      N_Note_Node *focused        = 0;
+      I1           remove_focused = 0;
 
       UI_Focus(UI_FOCUS_KIND__ON)
       {
         ui_set_next_pref_width(ui_pct(0.90f, 1.0f));
         ui_set_next_pref_height(ui_pct(1.0f, 1.0f));
         ui_set_next_child_layout_axis(AXIS__Y);
+
         main_box = ui_build_box_from_string(UI_BOX_FLAG__DEFAULT_FOCUS_NAV, str8("main_section"));
       }
 
@@ -411,7 +418,8 @@ void notes_main(void *)
         if (main_box->first_touch_build_index == ui_state->build_index)
         {
           UI_Key key = ui_key_from_string(main_box->key, n_key_string_from_note_node(scratch.arena, state.root->last_child));
-          main_box->default_nav_focus_hot_key = main_box->default_nav_focus_next_hot_key = key;
+
+          main_box->default_nav_focus_hot_key    = main_box->default_nav_focus_next_hot_key = key;
           main_box->default_nav_focus_active_key = main_box->default_nav_focus_next_active_key = key;
         }
 
@@ -422,29 +430,37 @@ void notes_main(void *)
 
         for (N_Note_Node *node = state.root; node != 0;)
         {
-          N_Note_Node_Rec rec = n_note_node_rec_depth_first(node, state.root);
-          N_Note *note = node->note;
+          N_Note_Node_Rec rec  = n_note_node_rec_depth_first(node, state.root);
+          N_Note         *note = node->note;
+
           if (note != 0)
           {
             String8 key_string = n_key_string_from_note_node(scratch.arena, node);
-            UI_Key key = ui_key_from_string(main_box->key, key_string);
-            I1 is_focused = ui_is_key_auto_focus_active(key);
+            UI_Key  key        = ui_key_from_string(main_box->key, key_string);
+            I1      is_focused = ui_is_key_auto_focus_active(key);
+
+            //- kti: Remove empty non-focused notes.
             if (!is_focused && note->length == 0 && node != state.root->last_child)
             {
               n_note_node_remove(&state, node);
-              // Children take the removed row's depth.
+
               depth -= rec.pop_count;
-              node = rec.next;
+              node   = rec.next;
+
               continue;
             }
 
             if (is_focused)
             {
               focused = node;
+
               n_note_reserve(&state, note, note->length + incoming_text_len + 1);
+
               UI_Cmd *cmd = ui_state->cmds.first;
+
               if (node != state.root->last_child && note->length == 0 &&
-                  cmd != 0 && cmd->kind == UI_CMD_KIND__EDIT && (cmd->flags & UI_CMD_FLAG__DELETE))
+                  cmd != 0 && cmd->kind == UI_CMD_KIND__EDIT &&
+                  (cmd->flags & UI_CMD_FLAG__DELETE))
               {
                 remove_focused = 1;
                 focus_dir = cmd->delta_si2.x;
@@ -478,8 +494,8 @@ void notes_main(void *)
             }
           }
 
-          depth  +=  rec.push_count - rec.pop_count;
-          node   =   rec.next;
+          depth += rec.push_count - rec.pop_count;
+          node   = rec.next;
         }
       }
 
@@ -492,6 +508,7 @@ void notes_main(void *)
 
       N_Note_Node *target = 0;
       I1 at_end = 0;
+
       if (goto_draft)
       {
         target = state.root->last_child;
@@ -500,6 +517,7 @@ void notes_main(void *)
       {
         target = n_note_neighbour(focused, state.root, focus_dir);
         at_end = !remove_focused || focus_dir < 0;
+
         if (remove_focused)
         {
           // Backspace at the first note goes to the start of its successor.
@@ -515,8 +533,10 @@ void notes_main(void *)
       if (target != 0)
       {
         N_Note *note = target->note;
+
         state.cursor = (Txt_Pt){0, at_end ? note->length : 0};
-        state.mark = state.cursor;
+        state.mark   = state.cursor;
+
         ui_state->textedit_preferred_x = ui_textedit_x_offset_from_off((String8){note->buffer, note->length}, 1, state.cursor.column);
 
         UI_Key key = ui_key_from_string(main_box->key, n_key_string_from_note_node(scratch.arena, target));

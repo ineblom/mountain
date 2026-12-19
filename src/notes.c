@@ -200,12 +200,12 @@ Internal N_Note_Node_Rec n_note_node_rec_depth_first(N_Note_Node *node, N_Note_N
   return rec;
 }
 
-Internal void n_append_draft(N_State *state)
+Internal void n_append_draft(N_State *state, N_Note_Node *root)
 {
   N_Note      *note = n_note_alloc(state);
   N_Note_Node *node = n_note_node_alloc(state, note);
 
-  n_note_node_insert(state->root, state->root->last_child, node);
+  n_note_node_insert(root, root->last_child, node);
 }
 
 Internal N_Note_Node *n_note_neighbour(N_Note_Node *node, N_Note_Node *root, SL1 dir)
@@ -250,57 +250,12 @@ struct N_File_Record
   L1 length;
 };
 
-Internal void n_save(N_State *state)
+Internal N_Note_Node *n_root(N_State *state)
 {
-  Temp_Arena   scratch = scratch_begin(0, 0);
-  String8_List parts   = {0};
-  L1           depth   = 0;
-
-  N_Note_Node *node = state->root->first_child;
-
-  while (node != state->root->last_child)
+  if (state->root == 0)
   {
-    N_Note        *note   = node->note;
-    N_File_Record *record = push_array(scratch.arena, N_File_Record, 1);
+    String8 bytes = os_data_from_file_path(state->arena, N_FILE_PATH);
 
-    record->depth  = depth;
-    record->length = note->length;
-
-    str8_list_push(scratch.arena, &parts, (String8){(B1 *)record, sizeof(*record)});
-    str8_list_push(scratch.arena, &parts, (String8){note->buffer, note->length});
-
-    N_Note_Node_Rec rec = n_note_node_rec_depth_first(node, state->root);
-
-    depth += rec.push_count - rec.pop_count;
-    node   = rec.next;
-  }
-
-  // Write to a temp file and move it over the real one, so a crash mid-save can never leave a
-  // half-written notes file.
-  String8 temp_path = str8f(scratch.arena, "%.*s.temp", str8_varg(N_FILE_PATH));
-  OS_File file      = os_file_open(OS_ACCESS_FLAG__WRITE, temp_path);
-  I1      good      = os_write_data_list_to_file(file, parts) && os_file_flush(file);
-
-  os_file_close(file);
-
-  if (!(good && os_replace_file_path(N_FILE_PATH, temp_path)))
-  {
-    os_delete_file_at_path(temp_path);
-  }
-
-  scratch_end(scratch);
-}
-
-Internal I1 n_load(N_State *state)
-{
-  OS_File_Properties props  = os_properties_from_file_path(N_FILE_PATH);
-  String8            bytes  = os_data_from_file_path(state->arena, N_FILE_PATH);
-  I1                 result = 0;
-
-  // A missing file has size 0 and reads as empty, which starts fresh. A file that exists but
-  // did not read in full must not be loaded, or the next save would overwrite it.
-  if (bytes.len == props.size)
-  {
     state->root = n_note_node_alloc(state, 0);
 
     N_Note_Node *parent      = state->root;
@@ -344,15 +299,57 @@ Internal I1 n_load(N_State *state)
       child_depth += 1;
     }
 
-    if (bytes.len == 0)
+    //- kti: Malformed file, start from an empty tree.
+    if (bytes.len != 0)
     {
-      n_append_draft(state);
-
-      result = 1;
+      state->root = n_note_node_alloc(state, 0);
     }
+
+    n_append_draft(state, state->root);
   }
 
-  return result;
+  return state->root;
+}
+
+Internal void n_save(N_State *state)
+{
+  Temp_Arena   scratch = scratch_begin(0, 0);
+  String8_List parts   = {0};
+  L1           depth   = 0;
+  N_Note_Node *root    = n_root(state);
+  N_Note_Node *node    = root->first_child;
+
+  while (node != root->last_child)
+  {
+    N_Note        *note   = node->note;
+    N_File_Record *record = push_array(scratch.arena, N_File_Record, 1);
+
+    record->depth  = depth;
+    record->length = note->length;
+
+    str8_list_push(scratch.arena, &parts, (String8){(B1 *)record, sizeof(*record)});
+    str8_list_push(scratch.arena, &parts, (String8){note->buffer, note->length});
+
+    N_Note_Node_Rec rec = n_note_node_rec_depth_first(node, root);
+
+    depth += rec.push_count - rec.pop_count;
+    node   = rec.next;
+  }
+
+  // Write to a temp file and move it over the real one, so a crash mid-save can never leave a
+  // half-written notes file.
+  String8 temp_path = str8f(scratch.arena, "%.*s.temp", str8_varg(N_FILE_PATH));
+  OS_File file      = os_file_open(OS_ACCESS_FLAG__WRITE, temp_path);
+  I1      good      = os_write_data_list_to_file(file, parts) && os_file_flush(file);
+
+  os_file_close(file);
+
+  if (!(good && os_replace_file_path(N_FILE_PATH, temp_path)))
+  {
+    os_delete_file_at_path(temp_path);
+  }
+
+  scratch_end(scratch);
 }
 
 ////////////////////////////////
@@ -365,9 +362,12 @@ Internal void n_cmd_push(N_State *state, N_Cmd cmd)
   state->cmds[state->cmd_count++] = cmd;
 }
 
-Internal void n_run(N_State *state)
+Internal void n_run(void *)
 {
-  Arena *arena = state->arena;
+  Arena   *arena = worker_arena();
+  N_State *state = push_array(arena, N_State, 1);
+
+  state->arena = arena;
 
   //- kti: Init.
 
@@ -549,6 +549,7 @@ Internal void n_run(N_State *state)
 
       ui_spacer(ui_pct(0.5f, 0.0f));
 
+      N_Note_Node *root     = n_root(state);
       UI_Box      *main_box = 0;
       N_Note_Node *focused  = 0;
 
@@ -566,7 +567,7 @@ Internal void n_run(N_State *state)
       {
         if (main_box->first_touch_build_index == ui_state->build_index)
         {
-          UI_Key key = ui_key_from_string(main_box->key, n_key_string_from_note_node(scratch.arena, state->root->last_child));
+          UI_Key key = ui_key_from_string(main_box->key, n_key_string_from_note_node(scratch.arena, root->last_child));
 
           main_box->default_nav_focus_hot_key    = main_box->default_nav_focus_next_hot_key = key;
           main_box->default_nav_focus_active_key = main_box->default_nav_focus_next_active_key = key;
@@ -577,9 +578,9 @@ Internal void n_run(N_State *state)
         //- kti: Walk the view depth first. Every note node is its own textarea.
         SL1 depth = 0;
 
-        for (N_Note_Node *node = state->root; node != 0;)
+        for (N_Note_Node *node = root; node != 0;)
         {
-          N_Note_Node_Rec rec  = n_note_node_rec_depth_first(node, state->root);
+          N_Note_Node_Rec rec  = n_note_node_rec_depth_first(node, root);
           N_Note         *note = node->note;
 
           if (note != 0)
@@ -589,7 +590,7 @@ Internal void n_run(N_State *state)
             I1      is_focused = ui_is_key_auto_focus_active(key);
 
             //- kti: Remove empty non-focused notes.
-            if (!is_focused && note->length == 0 && node != state->root->last_child)
+            if (!is_focused && note->length == 0 && node != root->last_child)
             {
               n_note_node_remove(state, node);
 
@@ -607,7 +608,7 @@ Internal void n_run(N_State *state)
 
               UI_Cmd *cmd = ui_state->cmds.first;
 
-              if (node != state->root->last_child && note->length == 0 &&
+              if (node != root->last_child && note->length == 0 &&
                   cmd != 0 && cmd->kind == UI_CMD_KIND__EDIT &&
                   (cmd->flags & UI_CMD_FLAG__DELETE))
               {
@@ -617,7 +618,7 @@ Internal void n_run(N_State *state)
             }
 
             //- kti: Small gap between notes.
-            if (node != state->root->first_child)
+            if (node != root->first_child)
             {
               ui_spacer(ui_px(10.0f, 1.0f));
             }
@@ -649,9 +650,9 @@ Internal void n_run(N_State *state)
 
       ui_spacer(ui_pct(0.5f, 0.0f));
 
-      if (state->root->last_child->note->length > 0)
+      if (root->last_child->note->length > 0)
       {
-        n_append_draft(state);
+        n_append_draft(state, root);
       }
 
       ////////////////////////////////
@@ -667,26 +668,26 @@ Internal void n_run(N_State *state)
         {
           case N_CMD_KIND__FOCUS_DRAFT:
           {
-            target = state->root->last_child;
+            target = root->last_child;
           } break;
 
           case N_CMD_KIND__FOCUS_NEIGHBOUR:
           {
             if (focused != 0)
             {
-              target = n_note_neighbour(focused, state->root, cmd.dir);
+              target = n_note_neighbour(focused, root, cmd.dir);
               column = target != 0 ? target->note->length : 0;
             }
           } break;
 
           case N_CMD_KIND__REMOVE_FOCUSED:
           {
-            target = n_note_neighbour(focused, state->root, cmd.dir);
+            target = n_note_neighbour(focused, root, cmd.dir);
             column = target != 0 && cmd.dir < 0 ? target->note->length : 0;
 
             if (target == 0)
             {
-              target = n_note_neighbour(focused, state->root, +1);
+              target = n_note_neighbour(focused, root, +1);
             }
 
             n_note_node_remove(state, focused);
@@ -759,22 +760,11 @@ Internal void n_run(N_State *state)
 
 }
 
-void notes_main(void *)
-{
-  Arena  *arena = worker_arena();
-  N_State state = {.arena = arena};
-
-  if (n_load(&state))
-  {
-    n_run(&state);
-  }
-}
-
 int main(void)
 {
   Worker_Group_Params main_group_params = {
     .count = 1,
-    .proc  = notes_main,
+    .proc  = n_run,
 
     .arena_size   = GiB(1),
     .scratch_size = MiB(64),

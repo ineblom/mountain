@@ -12,6 +12,52 @@
 #include <dlfcn.h>
 #include <sys/mman.h>
 
+typedef struct OS_File OS_File;
+struct OS_File
+{
+  SI1 fd; // Negative when the file could not be opened.
+};
+
+typedef I1 OS_Access_Flags;
+enum
+{
+  OS_ACCESS_FLAG__READ        =  (1 << 0),
+  OS_ACCESS_FLAG__WRITE       =  (1 << 1), // Creates the file; truncates it unless APPEND or CREATE_NEW.
+  OS_ACCESS_FLAG__APPEND      =  (1 << 2),
+  OS_ACCESS_FLAG__INHERITED   =  (1 << 3), // Child processes keep the descriptor (no O_CLOEXEC).
+  OS_ACCESS_FLAG__CREATE_NEW  =  (1 << 4), // Fails if the file already exists; never truncates.
+};
+
+typedef I1 OS_File_Property_Flags;
+enum
+{
+  OS_FILE_PROPERTY_FLAG__IS_FOLDER  =  (1 << 0),
+};
+
+typedef struct OS_File_Properties OS_File_Properties;
+struct OS_File_Properties
+{
+  L1                      size;
+  L1                      modified; // Nanoseconds since the Unix epoch.
+  OS_File_Property_Flags  flags;
+};
+
+Internal OS_File             os_file_open(OS_Access_Flags flags, String8 path);
+Internal void                os_file_close(OS_File file);
+Internal L1                  os_file_read(OS_File file, L1 offset, void *data, L1 size);
+Internal L1                  os_file_write(OS_File file, L1 offset, String8 bytes);
+Internal I1                  os_file_flush(OS_File file);
+Internal OS_File_Properties  os_properties_from_file(OS_File file);
+Internal OS_File_Properties  os_properties_from_file_path(String8 path);
+Internal I1                  os_delete_file_at_path(String8 path);
+Internal I1                  os_replace_file_path(String8 dst, String8 src);
+
+Internal String8  os_string_from_file_range(Arena *arena, OS_File file, L1 offset, L1 size);
+Internal String8  os_data_from_file_path(Arena *arena, String8 path);
+Internal I1       os_write_data_to_file_path(String8 path, String8 data);
+Internal I1       os_write_data_list_to_file(OS_File file, String8_List list);
+Internal I1       os_write_data_list_to_file_path(String8 path, String8_List list);
+
 typedef void *ThreadFunc(void *);
 
 typedef struct OS_Thread OS_Thread;

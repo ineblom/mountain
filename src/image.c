@@ -67,7 +67,7 @@ Internal Image_RGBA8 image_read_from_file(Arena *arena, String8 filename)
   ProfBeginFunc();
   Temp_Arena     scratch   =  scratch_begin(&arena, 1);
   Image_RGBA8    result    =  {0};
-  String8        contents  =  os_read_entire_file(scratch.arena, filename);
+  String8        contents  =  os_data_from_file_path(scratch.arena, filename);
   Bitmap_Header  *header   =  (Bitmap_Header *)contents.str;
 
   if (contents.len >= sizeof(Bitmap_Header)
@@ -183,9 +183,7 @@ Internal void image_write_to_file(Image_RGBA8 image, String8 filename)
         }
       }
 
-      L1 bytes_written = os_write_entire_file(filename, file_data, file_size);
-
-      if (bytes_written != file_size)
+      if (!os_write_data_to_file_path(filename, (String8){file_data, file_size}))
       {
         fprintf(stderr, "Could not write image file.\n");
       }

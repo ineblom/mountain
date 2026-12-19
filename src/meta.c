@@ -82,7 +82,7 @@ Internal void meta_worker(void *user_data)
   ////////////////////////////////
   //~ kti: Parse
 
-  String8    content     =  os_read_entire_file(arena, str8("./src/ui.meta"));
+  String8    content     =  os_data_from_file_path(arena, str8("./src/ui.meta"));
   Line_List  lines       =  {0};
   Range      range       =  worker_range(content.len);
   L1         line_start  =  0;
@@ -377,8 +377,8 @@ Internal %4$s ui_top_%3$s(void) {
 
   if (worker_idx() == 0)
   {
-    os_write_entire_file(str8("./src/ui.meta.h"), final_header.str, final_header.len);
-    os_write_entire_file(str8("./src/ui.meta.c"), final_impl.str, final_impl.len);
+    os_write_data_to_file_path(str8("./src/ui.meta.h"), final_header);
+    os_write_data_to_file_path(str8("./src/ui.meta.c"), final_impl);
   }
 }
 

@@ -1,22 +1,152 @@
+#include <limits.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <sys/stat.h>
+
 Global OS_GFX_State *os_gfx_state = 0;
 
-Internal String8 os_read_entire_file(Arena *arena, String8 filename)
+////////////////////////////////
+//~ EINTR Retry Helper
+
+#define POSIX_RETRY_ON_EINTR(expr)           \
+(__extension__({                             \
+__typeof__(expr) __ret;                      \
+do {                                         \
+  __ret = (expr);                            \
+} while ((__ret == -1) && errno == EINTR);   \
+__ret;                                       \
+}))
+
+////////////////////////////////
+//~ File
+
+Internal OS_File os_file_open(OS_Access_Flags flags, String8 path)
 {
-  Temp_Arena  scratch        =  scratch_begin(&arena, 1);
-  String8     cstr_filename  =  push_str8_copy(scratch.arena, filename);
-  SI1         file           =  open((CString)cstr_filename.str, O_RDONLY);
-  String8     result         =  {0};
+  Temp_Arena scratch = scratch_begin(0, 0);
+  String8    name    = push_str8_copy(scratch.arena, path);
+  I1         write   = (flags & (OS_ACCESS_FLAG__WRITE | OS_ACCESS_FLAG__APPEND)) != 0;
+  SI1        mode    = write ? ((flags & OS_ACCESS_FLAG__READ) ? O_RDWR : O_WRONLY) : O_RDONLY;
 
-  if (file >= 0)
+  if (!(flags & OS_ACCESS_FLAG__INHERITED))
   {
-    result.len = lseek(file, 0, SEEK_END);
+    mode |= O_CLOEXEC;
+  }
 
-    lseek(file, 0, SEEK_SET);
+  if (write)
+  {
+    mode |= O_CREAT;
+  }
 
-    result.str = push_array(arena, B1, result.len);
+  if (flags & OS_ACCESS_FLAG__CREATE_NEW)
+  {
+    mode |= O_CREAT | O_EXCL;
+  }
+  else if (write && !(flags & OS_ACCESS_FLAG__APPEND))
+  {
+    mode |= O_TRUNC;
+  }
 
-    read(file, result.str, result.len);
-    close(file);
+  if (flags & OS_ACCESS_FLAG__APPEND)
+  {
+    mode |= O_APPEND;
+  }
+
+  OS_File result = {.fd = POSIX_RETRY_ON_EINTR(open((CString)name.str, mode, 0666))};
+
+  scratch_end(scratch);
+
+  return result;
+}
+
+Internal void os_file_close(OS_File file)
+{
+  if (file.fd >= 0)
+  {
+    close(file.fd);
+  }
+}
+
+Internal L1 os_file_io(OS_File file, L1 offset, void *data, L1 size, I1 write_mode)
+{
+  L1 result = 0;
+
+  if (file.fd >= 0 && offset <= INT64_MAX && size <= INT64_MAX - offset)
+  {
+    while (result < size)
+    {
+      size_t   chunk = (size_t)Min(size - result, (L1)INT_MAX);
+      B1      *ptr   = (B1 *)data + result;
+      off_t    pos   = (off_t)(offset + result);
+      ssize_t  count = write_mode ? pwrite(file.fd, ptr, chunk, pos) : pread(file.fd, ptr, chunk, pos);
+
+      if (count > 0)
+      {
+        result += (L1)count;
+      }
+      else if (count == 0 || errno != EINTR)
+      {
+        break;
+      }
+    }
+  }
+
+  return result;
+}
+
+Internal L1 os_file_read(OS_File file, L1 offset, void *data, L1 size)
+{
+  return os_file_io(file, offset, data, size, 0);
+}
+
+Internal L1 os_file_write(OS_File file, L1 offset, String8 bytes)
+{
+  return os_file_io(file, offset, bytes.str, bytes.len, 1);
+}
+
+Internal OS_File_Properties os_file_properties_from_stat(struct stat *st)
+{
+  OS_File_Properties result = {0};
+
+#if defined(__APPLE__)
+  struct timespec modified = st->st_mtimespec;
+#else
+  struct timespec modified = st->st_mtim;
+#endif
+
+  result.size     = (L1)st->st_size;
+  result.modified = (L1)modified.tv_sec * 1000000000 + (L1)modified.tv_nsec;
+
+  if (S_ISDIR(st->st_mode))
+  {
+    result.flags |= OS_FILE_PROPERTY_FLAG__IS_FOLDER;
+  }
+
+  return result;
+}
+
+Internal OS_File_Properties os_properties_from_file(OS_File file)
+{
+  OS_File_Properties result = {0};
+  struct stat        st;
+
+  if (file.fd >= 0 && fstat(file.fd, &st) == 0)
+  {
+    result = os_file_properties_from_stat(&st);
+  }
+
+  return result;
+}
+
+Internal OS_File_Properties os_properties_from_file_path(String8 path)
+{
+  OS_File_Properties result  = {0};
+  Temp_Arena         scratch = scratch_begin(0, 0);
+  String8            name    = push_str8_copy(scratch.arena, path);
+  struct stat        st;
+
+  if (name.str && stat((CString)name.str, &st) == 0)
+  {
+    result = os_file_properties_from_stat(&st);
   }
 
   scratch_end(scratch);
@@ -24,24 +154,161 @@ Internal String8 os_read_entire_file(Arena *arena, String8 filename)
   return result;
 }
 
-Internal L1 os_write_entire_file(String8 filename, void *data, L1 data_size)
+Internal String8 os_string_from_file_range(Arena *arena, OS_File file, L1 offset, L1 size)
 {
-  Temp_Arena  scratch        =  scratch_begin(0, 0);
-  String8     cstr_filename  =  push_str8_copy(scratch.arena, filename);
-  I1          file           =  open((CString)cstr_filename.str, O_CREAT | O_WRONLY | O_TRUNC, 0666);
+  L1      pre_pos = arena_pos(arena);
+  String8 result  = {0};
 
-  if (LtSI1(file, 0))
+  result.str = push_array_no_zero(arena, B1, size);
+
+  if (result.str)
   {
-    scratch_end(scratch);
-    return 0;
+    result.len = os_file_read(file, offset, result.str, size);
+
+    if (result.len == 0)
+    {
+      arena_pop_to(arena, pre_pos);
+
+      result.str = 0;
+    }
+    else if (result.len < size)
+    {
+      // Give back what was not read. Pop relative to the data, not pre_pos: the push may have
+      // added alignment padding in front of it.
+      arena_pop_to(arena, (L1)(result.str - (B1 *)arena) + result.len);
+    }
   }
 
-  L1 bytes_written = write(file, data, data_size);
+  return result;
+}
 
-  close(file);
+Internal String8 os_data_from_file_path(Arena *arena, String8 path)
+{
+  OS_File            file   = os_file_open(OS_ACCESS_FLAG__READ, path);
+  OS_File_Properties props  = os_properties_from_file(file);
+  String8            result = os_string_from_file_range(arena, file, 0, props.size);
+
+  os_file_close(file);
+
+  return result;
+}
+
+Internal I1 os_write_data_to_file_path(String8 path, String8 data)
+{
+  I1      result = 0;
+  OS_File file   = os_file_open(OS_ACCESS_FLAG__WRITE, path);
+
+  if (file.fd >= 0)
+  {
+    result = os_file_write(file, 0, data) == data.len;
+
+    os_file_close(file);
+  }
+
+  return result;
+}
+
+Internal I1 os_write_data_list_to_file(OS_File file, String8_List list)
+{
+  Temp_Arena  scratch     = scratch_begin(0, 0);
+  L1          buffer_size = Min(MiB(4), list.total_length);
+  B1         *buffer      = 0;
+  L1          used        = 0;
+  L1          offset      = 0;
+  I1          good        = file.fd >= 0;
+
+  for (String8_Node *node = list.first; node != 0 && good; node = node->next)
+  {
+    String8 bytes = node->value;
+    I1      big   = bytes.len >= buffer_size;
+
+    if (bytes.len == 0)
+    {
+      continue;
+    }
+
+    // Flush the buffer when this string goes straight to the file or does not fit.
+    if (used != 0 && (big || used + bytes.len > buffer_size))
+    {
+      good    = os_file_write(file, offset, (String8){buffer, used}) == used;
+      offset += used;
+      used    = 0;
+    }
+
+    if (good && big)
+    {
+      good    = os_file_write(file, offset, bytes) == bytes.len;
+      offset += bytes.len;
+    }
+    else if (good)
+    {
+      if (buffer == 0)
+      {
+        buffer = push_array_no_zero(scratch.arena, B1, buffer_size);
+        good   = buffer != 0;
+      }
+
+      if (good)
+      {
+        memcpy(buffer + used, bytes.str, bytes.len);
+        used += bytes.len;
+      }
+    }
+  }
+
+  if (good && used != 0)
+  {
+    good = os_file_write(file, offset, (String8){buffer, used}) == used;
+  }
+
   scratch_end(scratch);
 
-  return bytes_written;
+  return good;
+}
+
+Internal I1 os_write_data_list_to_file_path(String8 path, String8_List list)
+{
+  I1      result = 0;
+  OS_File file   = os_file_open(OS_ACCESS_FLAG__WRITE, path);
+
+  if (file.fd >= 0)
+  {
+    result = os_write_data_list_to_file(file, list);
+
+    os_file_close(file);
+  }
+
+  return result;
+}
+
+Internal I1 os_file_flush(OS_File file)
+{
+  return file.fd >= 0 && POSIX_RETRY_ON_EINTR(fsync(file.fd)) == 0;
+}
+
+Internal I1 os_delete_file_at_path(String8 path)
+{
+  Temp_Arena scratch = scratch_begin(0, 0);
+  String8    name    = push_str8_copy(scratch.arena, path);
+  I1         result  = name.str && remove((CString)name.str) == 0;
+
+  scratch_end(scratch);
+
+  return result;
+}
+
+// Moves src over dst. On POSIX this replaces dst atomically: anyone opening dst sees the whole
+// old file or the whole new one.
+Internal I1 os_replace_file_path(String8 dst, String8 src)
+{
+  Temp_Arena scratch = scratch_begin(0, 0);
+  String8    to      = push_str8_copy(scratch.arena, dst);
+  String8    from    = push_str8_copy(scratch.arena, src);
+  I1         result  = to.str && from.str && rename((CString)from.str, (CString)to.str) == 0;
+
+  scratch_end(scratch);
+
+  return result;
 }
 
 Internal void *os_reserve(L1 size)

@@ -171,7 +171,7 @@ Internal void gfx_vk_create_shader_stages(Arena                          *arena,
 
   for (L1 i = 0; i < ArrayCount(stage_flags); i += 1)
   {
-    String8 code = os_read_entire_file(arena, paths[i]);
+    String8 code = os_data_from_file_path(arena, paths[i]);
 
     modules[i] = VK_NULL_HANDLE;
 

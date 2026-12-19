@@ -144,7 +144,7 @@ Internal OS_File_Properties os_properties_from_file_path(String8 path)
   String8            name    = push_str8_copy(scratch.arena, path);
   struct stat        st;
 
-  if (name.str && stat((CString)name.str, &st) == 0)
+  if (stat((CString)name.str, &st) == 0)
   {
     result = os_file_properties_from_stat(&st);
   }
@@ -160,23 +160,19 @@ Internal String8 os_string_from_file_range(Arena *arena, OS_File file, L1 offset
   String8 result  = {0};
 
   result.str = push_array_no_zero(arena, B1, size);
+  result.len = os_file_read(file, offset, result.str, size);
 
-  if (result.str)
+  if (result.len == 0)
   {
-    result.len = os_file_read(file, offset, result.str, size);
+    arena_pop_to(arena, pre_pos);
 
-    if (result.len == 0)
-    {
-      arena_pop_to(arena, pre_pos);
-
-      result.str = 0;
-    }
-    else if (result.len < size)
-    {
-      // Give back what was not read. Pop relative to the data, not pre_pos: the push may have
-      // added alignment padding in front of it.
-      arena_pop_to(arena, (L1)(result.str - (B1 *)arena) + result.len);
-    }
+    result.str = 0;
+  }
+  else if (result.len < size)
+  {
+    // Give back what was not read. Pop relative to the data, not pre_pos: the push may have
+    // added alignment padding in front of it.
+    arena_pop_to(arena, (L1)(result.str - (B1 *)arena) + result.len);
   }
 
   return result;
@@ -245,14 +241,10 @@ Internal I1 os_write_data_list_to_file(OS_File file, String8_List list)
       if (buffer == 0)
       {
         buffer = push_array_no_zero(scratch.arena, B1, buffer_size);
-        good   = buffer != 0;
       }
 
-      if (good)
-      {
-        memcpy(buffer + used, bytes.str, bytes.len);
-        used += bytes.len;
-      }
+      memcpy(buffer + used, bytes.str, bytes.len);
+      used += bytes.len;
     }
   }
 
@@ -290,21 +282,19 @@ Internal I1 os_delete_file_at_path(String8 path)
 {
   Temp_Arena scratch = scratch_begin(0, 0);
   String8    name    = push_str8_copy(scratch.arena, path);
-  I1         result  = name.str && remove((CString)name.str) == 0;
+  I1         result  = remove((CString)name.str) == 0;
 
   scratch_end(scratch);
 
   return result;
 }
 
-// Moves src over dst. On POSIX this replaces dst atomically: anyone opening dst sees the whole
-// old file or the whole new one.
 Internal I1 os_replace_file_path(String8 dst, String8 src)
 {
   Temp_Arena scratch = scratch_begin(0, 0);
   String8    to      = push_str8_copy(scratch.arena, dst);
   String8    from    = push_str8_copy(scratch.arena, src);
-  I1         result  = to.str && from.str && rename((CString)from.str, (CString)to.str) == 0;
+  I1         result  = rename((CString)from.str, (CString)to.str) == 0;
 
   scratch_end(scratch);
 

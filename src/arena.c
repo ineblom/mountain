@@ -65,42 +65,42 @@ Inline void arena_clear(Arena *arena)
 
 Internal void *arena_push(Arena *arena, L1 size, L1 align, I1 zero)
 {
-  void *result = 0;
-
   Assert(align != 0 && (align & (align - 1)) == 0);
 
-  if (arena)
+  L1 aligned_pos = AlignPow2(arena->pos, align);
+  L1 next_pos    = aligned_pos + size;
+
+  if (aligned_pos > arena->reserved || size > arena->reserved - aligned_pos)
   {
-    L1 aligned_pos = AlignPow2(arena->pos, align);
-    L1 next_pos    = aligned_pos + size;
+    fprintf(stderr, "Arena out of memory: pushing %llu bytes, %llu of %llu reserved bytes in use\n",
+            size,
+            arena->pos,
+            arena->reserved);
+    fflush(stderr);
+    Crash(-1);
+  }
 
-    if (aligned_pos <= arena->reserved && size <= arena->reserved - aligned_pos)
+  if (next_pos > arena->committed)
+  {
+    L1 new_committed = Min(AlignPow2(next_pos, ARENA_COMMIT_SIZE), arena->reserved);
+
+    if (!os_commit((B1 *)arena + arena->committed, new_committed - arena->committed))
     {
-      I1 committed = 1;
-
-      if (next_pos > arena->committed)
-      {
-        L1 new_committed = Min(AlignPow2(next_pos, ARENA_COMMIT_SIZE), arena->reserved);
-
-        committed = os_commit((B1 *)arena + arena->committed, new_committed - arena->committed);
-
-        if (committed)
-        {
-          arena->committed = new_committed;
-        }
-      }
-
-      if (committed)
-      {
-        result     = (void *)((B1 *)arena + aligned_pos);
-        arena->pos = next_pos;
-
-        if (zero != 0)
-        {
-          MemoryZero(result, size);
-        }
-      }
+      fprintf(stderr, "Arena out of memory: could not commit %llu bytes\n", new_committed - arena->committed);
+      fflush(stderr);
+      Crash(-1);
     }
+
+    arena->committed = new_committed;
+  }
+
+  void *result = (B1 *)arena + aligned_pos;
+
+  arena->pos = next_pos;
+
+  if (zero != 0)
+  {
+    MemoryZero(result, size);
   }
 
   return result;

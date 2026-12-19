@@ -15,4 +15,7 @@ tags
 deps/*/build/
 **/.DS_Store
 /m.dSYM/
+/notes.mnotes
+/notes.bin
+/notes.bin.temp
 user.so

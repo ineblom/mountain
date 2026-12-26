@@ -344,6 +344,7 @@ Internal void n_save(N_State *state)
 
   os_file_close(file);
 
+  // If write or rename failed; delete temp file.
   if (!(good && os_replace_file_path(N_FILE_PATH, temp_path)))
   {
     os_delete_file_at_path(temp_path);

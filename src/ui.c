@@ -2039,6 +2039,22 @@ Internal void ui_layout_root(UI_Box *root, Axis axis)
 
 Internal void ui_end_build(void)
 {
+  //- kti: Left press that no box took -> clear focus.
+  UI_Box *nav_root = ui_box_from_key(ui_state->default_nav_root_key);
+
+  if (!ui_box_is_nil(nav_root))
+  {
+    for (OS_Event *e = ui_state->events.first; e != 0; e = e->next)
+    {
+      if (e->kind == OS_EVENT_KIND__PRESS && e->key == OS_MOUSE_BUTTON__LEFT)
+      {
+        nav_root->default_nav_focus_next_hot_key    = ui_key_zero();
+        nav_root->default_nav_focus_next_active_key = ui_key_zero();
+        break;
+      }
+    }
+  }
+
   //- kti: Prune untouched or transient boxes.
   for (L1 slot_idx = 0; slot_idx < ui_state->box_table_size; slot_idx += 1)
   {
